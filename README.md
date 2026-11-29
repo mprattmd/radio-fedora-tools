@@ -109,3 +109,8 @@ Pat's mail and settings stay in `~/.config/pat` and `~/.local/share/pat`.
 The Digirig udev rule is adapted from
 [EmComm Tools OS Community](https://github.com/thetechprepper/emcomm-tools-os-community)
 (Apache-2.0, The Tech Prepper LLC).
+
+## License
+
+MIT — see [LICENSE](LICENSE). The Digirig udev rule is adapted from Apache-2.0 code;
+its notice is kept in the rule file and in LICENSE.
