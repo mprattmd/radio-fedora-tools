@@ -82,10 +82,23 @@ sudo dnf install -y direwolf dialog bluez alsa-utils curl python3
 
 # ---------------------------------------------------------------------------
 step "tncd (bridge for the TH-D75 and RadioFoundry radios) from its signed repository"
-if [[ ! -f /etc/yum.repos.d/tncd.repo ]]; then
-  sudo curl -fsSL https://tncd.dev/rpm/tncd.repo -o /etc/yum.repos.d/tncd.repo
-fi
-# If its package fails the signature check (tncd 2.0.0 was published unsigned), skip it rather than abort.
+# tncd's 2.x RPMs are not signed individually; only the repository's index
+# (repomd.xml) is signed with tncd's key. Upstream's tncd.repo still sets
+# gpgcheck=1, so dnf rejects the package. This repo file checks the signed
+# index instead (repo_gpgcheck=1); the index holds each package's SHA-256,
+# so the download is still verified against tncd's key.
+# Written every run so it replaces upstream's copy from earlier installs.
+sudo tee /etc/yum.repos.d/tncd.repo >/dev/null <<'EOF'
+[tncd]
+name=tncd - AGWPE-to-KISS Translation Bridge
+baseurl=https://tncd.dev/rpm/$basearch
+enabled=1
+gpgcheck=0
+repo_gpgcheck=1
+gpgkey=https://tncd.dev/tncd.pub
+EOF
+sudo dnf clean metadata --repo tncd >/dev/null 2>&1 || true
+# If it still fails (e.g. the index signature doesn't check out), skip it rather than abort.
 if sudo dnf install -y tncd; then
   # The menu runs its own copy per radio; keep the system-wide one off.
   sudo systemctl disable --now tncd.service 2>/dev/null || true
