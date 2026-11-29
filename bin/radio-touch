@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""radio-touch — Radio Station's menu as a touchscreen page.
+
+  radio-touch          start the page (if needed) and open it in the browser
+  radio-touch serve    run the page server in the foreground (used by
+                       radio-touch.service)
+
+The page is only a front end: every action runs the `radio` command next to
+this file, so the terminal menu and the touch page always behave the same.
+It listens on 127.0.0.1 only and accepts actions only from its own page,
+because its buttons can key a transmitter.
+"""
+
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+PORT = int(os.environ.get("RADIO_TOUCH_PORT", "8082"))
+HERE = Path(os.path.realpath(__file__)).parent
+RADIO = str(HERE / "radio")
+PAGE = HERE.parent / "touch" / "index.html"
+DATA = Path.home() / ".local/share/radio"
+ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+ALLOWED_ORIGINS = {f"http://{h}" for h in ALLOWED_HOSTS}
+ID_RE = re.compile(r"^[a-z0-9-]{1,32}$")
+MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
+
+
+def run(args, timeout=20):
+    try:
+        p = subprocess.run(args, capture_output=True, text=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL)
+        return p.returncode, p.stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return 1, ""
+
+
+def catalog():
+    radios = {}
+    _, out = run([RADIO, "catalog"])
+    for line in out.splitlines():
+        parts = line.split("|")
+        if len(parts) != 4:
+            continue
+        rid, rlabel, mid, mlabel = parts
+        r = radios.setdefault(rid, {"id": rid, "label": rlabel, "modes": []})
+        r["modes"].append({"id": mid, "label": mlabel})
+    return list(radios.values())
+
+
+def by_id_names():
+    try:
+        return os.listdir("/dev/serial/by-id")
+    except OSError:
+        return []
+
+
+def detected():
+    """Which radios are plugged in right now (None = can't tell)."""
+    names = by_id_names()
+    return {
+        "digirig": os.path.exists("/dev/digirig-ptt"),
+        "d75usb": any(re.search(r"kenwood|jvc|th-?d7", n, re.I) for n in names),
+        "rfoundry": any("RadioFoundry" in n or "1fc9" in n.lower() for n in names),
+        "uvpro": None, "d75bt": None, "internet": None,
+    }
+
+
+def usb_drops():
+    """USB ports the hub shut down in the last 15 minutes (RF in the cable)."""
+    _, out = run(["journalctl", "-k", "--since", "15 min ago", "--no-pager", "-o", "cat"])
+    return sum(1 for l in out.splitlines() if "disabled by hub (EMI?)" in l)
+
+
+def state():
+    _, out = run([RADIO, "state"])
+    s = {}
+    for line in out.splitlines():
+        k, _, v = line.partition("=")
+        s[k] = v
+    s["detected"] = detected()
+    s["usb_drops"] = usb_drops()
+    s["job"] = JOB.snapshot(brief=True)
+    return s
+
+
+def needs_terminal(radio, mode):
+    """Graywolf asks for its admin password on a terminal the first time."""
+    if mode in ("graywolf", "winlink-gw"):
+        prof = "d75" if radio == "d75usb" else "digirig"
+        if not (DATA / f"graywolf-{prof}" / "graywolf.db").exists():
+            return True
+    return False
+
+
+def open_terminal(args):
+    for term in (["ptyxis", "--new-window", "--"], ["gnome-terminal", "--"],
+                 ["kgx", "--"], ["konsole", "-e"], ["xterm", "-e"]):
+        if shutil.which(term[0]):
+            subprocess.Popen(term + args, start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+            return True
+    return False
+
+
+class Job:
+    """The one `radio` command running at a time, and its output."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.proc = None
+        self.lines = []
+        self.code = None
+        self.what = None
+        self.seq = 0
+
+    def running(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def start(self, args, what, extra_env=None):
+        with self.lock:
+            if self.running():
+                return False
+            env = dict(os.environ, RADIO_NO_BROWSER="1", **(extra_env or {}))
+            self.lines, self.code, self.what = [], None, what
+            self.seq += 1
+            self.proc = subprocess.Popen(args, stdout=subprocess.PIPE,
+                                         stderr=subprocess.STDOUT,
+                                         stdin=subprocess.DEVNULL, text=True,
+                                         env=env, start_new_session=True)
+            threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
+            return True
+
+    def _read(self, proc):
+        for line in proc.stdout:
+            with self.lock:
+                self.lines.append(line.rstrip("\n"))
+        code = proc.wait()
+        with self.lock:
+            if proc is self.proc:
+                self.code = code
+
+    def cancel(self):
+        with self.lock:
+            p = self.proc
+        if p is not None and p.poll() is None:
+            try:
+                os.killpg(p.pid, signal.SIGTERM)
+                p.wait(5)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+
+    def snapshot(self, brief=False):
+        with self.lock:
+            if self.proc is None:
+                return None
+            done = self.proc.poll() is not None and self.code is not None
+            snap = {"seq": self.seq, "what": self.what, "done": done, "code": self.code}
+            if brief:
+                return snap
+            lines = list(self.lines)
+        # `radio` ends with "== title ==" and the message to show.
+        title, message, log = None, None, lines
+        for i in range(len(lines) - 1, -1, -1):
+            m = re.fullmatch(r"== (.*) ==", lines[i])
+            if m:
+                title, message, log = m.group(1), "\n".join(lines[i + 1:]).strip(), lines[:i]
+                break
+        snap.update(log="\n".join(log).strip(), title=title, message=message)
+        return snap
+
+
+JOB = Job()
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "radio-touch"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def send(self, code, body, ctype="application/json"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Frame-Options", "DENY")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def host_ok(self):
+        return self.headers.get("Host", "") in ALLOWED_HOSTS
+
+    def do_GET(self):
+        if not self.host_ok():
+            return self.send(403, {"error": "wrong host"})
+        path = self.path.split("?")[0]
+        if path in ("/", "/index.html"):
+            try:
+                return self.send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+            except OSError:
+                return self.send(500, b"touch/index.html is missing", "text/plain")
+        if path == "/api/catalog":
+            return self.send(200, catalog())
+        if path == "/api/state":
+            return self.send(200, state())
+        if path == "/api/job":
+            return self.send(200, JOB.snapshot() or {})
+        if path == "/api/bt":
+            _, out = run(["bluetoothctl", "devices", "Paired"], timeout=8)
+            devs = []
+            for line in out.splitlines():
+                parts = line.split(" ", 2)
+                if len(parts) >= 2 and MAC_RE.match(parts[1]):
+                    devs.append({"mac": parts[1], "name": parts[2] if len(parts) > 2 else "unknown"})
+            return self.send(200, devs)
+        self.send(404, {"error": "not found"})
+
+    def do_POST(self):
+        # Only this page may act: blocks other web sites from keying the radio.
+        if not self.host_ok() or self.headers.get("Origin") not in ALLOWED_ORIGINS \
+                or not self.headers.get("Content-Type", "").startswith("application/json"):
+            return self.send(403, {"error": "not allowed"})
+        try:
+            n = min(int(self.headers.get("Content-Length", "0")), 4096)
+            body = json.loads(self.rfile.read(n) or b"{}")
+        except (ValueError, json.JSONDecodeError):
+            return self.send(400, {"error": "bad request"})
+        path = self.path.split("?")[0]
+
+        if path == "/api/start":
+            radio, mode = str(body.get("radio", "")), str(body.get("mode", ""))
+            if not (ID_RE.match(radio) and ID_RE.match(mode)):
+                return self.send(400, {"error": "bad radio or mode"})
+            env = {}
+            mac = str(body.get("bt", ""))
+            if mac:
+                if not MAC_RE.match(mac):
+                    return self.send(400, {"error": "bad Bluetooth address"})
+                env["RADIO_BT_PICK"] = mac
+            if needs_terminal(radio, mode):
+                return self.send(200, {"terminal": True})
+            if not JOB.start([RADIO, radio, mode], f"{radio} {mode}", env):
+                return self.send(409, {"error": "Another mode is still starting."})
+            return self.send(200, {"started": True})
+
+        if path == "/api/stop":
+            JOB.cancel()   # a mode still starting holds the lock; stop it first
+            JOB.start([RADIO, "stop"], "stop")
+            return self.send(200, {"started": True})
+
+        if path == "/api/terminal":
+            radio, mode = str(body.get("radio", "")), str(body.get("mode", ""))
+            if not (ID_RE.match(radio) and ID_RE.match(mode)):
+                return self.send(400, {"error": "bad radio or mode"})
+            if not open_terminal([RADIO, radio, mode]):
+                return self.send(500, {"error": "No terminal program found."})
+            return self.send(200, {"opened": True})
+
+        self.send(404, {"error": "not found"})
+
+
+def port_open():
+    with socket.socket() as s:
+        s.settimeout(0.3)
+        return s.connect_ex(("127.0.0.1", PORT)) == 0
+
+
+def serve():
+    httpd = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    httpd.daemon_threads = True
+    print(f"Radio Station touch page: http://127.0.0.1:{PORT}", flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+def open_page():
+    if not port_open():
+        if subprocess.run(["systemctl", "--user", "start", "radio-touch.service"],
+                          stderr=subprocess.DEVNULL).returncode != 0:
+            subprocess.Popen([sys.executable, os.path.realpath(__file__), "serve"],
+                             start_new_session=True, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(50):
+            if port_open():
+                break
+            time.sleep(0.1)
+        else:
+            sys.exit(f"The touch page didn't start. See: journalctl --user -u radio-touch -n 30")
+    url = f"http://127.0.0.1:{PORT}/"
+    if shutil.which("firefox"):
+        subprocess.Popen(["firefox", "--new-window", url], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        subprocess.Popen(["xdg-open", url], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "open"
+    if cmd == "serve":
+        serve()
+    elif cmd == "open":
+        open_page()
+    else:
+        print(__doc__.strip())
+        sys.exit(0 if cmd in ("-h", "--help", "help") else 2)

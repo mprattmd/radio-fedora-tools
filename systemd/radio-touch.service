@@ -1,0 +1,7 @@
+[Unit]
+Description=Radio Station touch page (http://127.0.0.1:8082)
+
+[Service]
+# Started on demand by "radio-touch" / the "Radio Station (Touch)" app entry.
+ExecStart=%h/.local/bin/radio-touch serve
+Restart=on-failure

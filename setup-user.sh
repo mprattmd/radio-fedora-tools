@@ -9,8 +9,9 @@ UNITS="$HOME/.config/systemd/user"
 mkdir -p "$HOME/.local/bin" "$UNITS" "$HOME/.local/share/applications" \
          "$HOME/.local/state/radio" "$HOME/.local/share/radio"
 
-chmod +x "$HERE/bin/radio" "$HERE/install.sh" "$HERE/setup-user.sh"
+chmod +x "$HERE/bin/radio" "$HERE/bin/radio-touch" "$HERE/install.sh" "$HERE/setup-user.sh"
 ln -sfn "$HERE/bin/radio" "$HOME/.local/bin/radio"
+ln -sfn "$HERE/bin/radio-touch" "$HOME/.local/bin/radio-touch"
 
 # Retire the earlier stand-alone Dire Wolf service (replaced by radio-direwolf@).
 if [[ -f "$UNITS/direwolf.service" ]]; then
@@ -28,6 +29,10 @@ systemctl --user daemon-reload
 systemctl --user enable pat.service >/dev/null 2>&1
 systemctl --user try-restart pat.service
 
-install -m 0644 "$HERE/applications/radio.desktop" "$HOME/.local/share/applications/radio.desktop"
+for d in "$HERE"/applications/*.desktop; do
+  install -m 0644 "$d" "$HOME/.local/share/applications/$(basename "$d")"
+done
+# The touch page picks up a new version of itself on its next start.
+systemctl --user try-restart radio-touch.service
 
-echo "Radio Station linked: 'radio' command, services, and app-menu entry are in place."
+echo "Radio Station linked: 'radio' and 'radio-touch' commands, services, and app-menu entries are in place."
