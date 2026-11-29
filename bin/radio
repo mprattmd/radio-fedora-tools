@@ -11,6 +11,9 @@
 #   radio stop                stop everything
 #   radio list                list radios and modes
 #   radio levels              re-apply the Digirig sound levels from radio.conf
+#   radio catalog             radios and modes, one per line (radio|label|mode|label)
+#   radio state               what's running, as key=value lines
+#   radio-touch               the same menu as a touchscreen page
 #
 # Settings: radio.conf in the Radio Station folder (normally ~/radio)
 
@@ -117,7 +120,7 @@ Run the installer:  $RADIO_HOME/install.sh"
 }
 
 open_url() {
-  [[ "${OPEN_BROWSER:-yes}" == "yes" ]] || return 0
+  [[ "${OPEN_BROWSER:-yes}" == "yes" && -z "${RADIO_NO_BROWSER:-}" ]] || return 0
   xdg-open "$1" >/dev/null 2>&1 &
 }
 
@@ -307,6 +310,13 @@ Or set RF_SERIAL in $CONF (for example /dev/ttyACM0)."
 }
 
 pick_d75_bt() {
+  # The touch menu passes the device the user tapped in RADIO_BT_PICK.
+  if [[ -n "${RADIO_BT_PICK:-}" ]]; then
+    [[ "$RADIO_BT_PICK" =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]] || die "Not a Bluetooth address: $RADIO_BT_PICK"
+    bluetoothctl trust "$RADIO_BT_PICK" >/dev/null 2>&1
+    set_conf D75_BT_ADDR "$RADIO_BT_PICK"
+    D75_BT_ADDR="$RADIO_BT_PICK"
+  fi
   [[ -n "$D75_BT_ADDR" ]] && return 0
   need bluetoothctl "Bluetooth (bluez)"
   local -a items=()
@@ -581,6 +591,30 @@ status_text() {
   printf 'HTCommander:  %s\n' "$(htc_running && echo running || echo 'not running')"
 }
 
+state_text() {   # machine-readable status for the touch menu
+  local r="" m="" t=""
+  [[ -f "$LAST" ]] && read -r r m t < "$LAST"
+  printf 'last_radio=%s\nlast_mode=%s\nlast_time=%s\n' "$r" "$m" "$t"
+  printf 'bridge=%s\n' "$(bridge_units | tr '\n' ' ' | sed 's/ $//')"
+  printf 'agw_owner=%s\n' "$(port_owner "$AGW_PORT")"
+  printf 'pat=%s\n' "$(systemctl --user is-active pat 2>/dev/null)"
+  printf 'pat_url=%s\ngraywolf_url=%s\n' "$PAT_URL" "$GRAYWOLF_URL"
+  if systemctl --user list-units --plain --no-legend --state=active 'radio-graywolf@*' | grep -q .; then
+    printf 'graywolf=active\n'
+  else
+    printf 'graywolf=inactive\n'
+  fi
+  printf 'htcommander=%s\n' "$(htc_running && echo active || echo inactive)"
+  printf 'callsign=%s\nd75_bt_addr=%s\n' "${CALLSIGN:-}" "${D75_BT_ADDR:-}"
+}
+
+do_catalog() {
+  local id label
+  while IFS='|' read -r id label; do
+    modes_for "$id" | while IFS='|' read -r m ml; do printf '%s|%s|%s|%s\n' "$id" "$label" "$m" "$ml"; done
+  done < <(radios)
+}
+
 do_stop() {
   stop_all
   rm -f "$LAST"
@@ -643,7 +677,7 @@ lock() {   # only one menu / mode switch at a time (status and list don't need i
 
 case "${1:-}" in
   ""|stop) lock ;;
-  status|list|levels|-h|--help|help) ;;
+  status|list|levels|catalog|state|-h|--help|help) ;;
   *) lock ;;
 esac
 
@@ -652,8 +686,10 @@ case "${1:-}" in
   status)         status_text ;;
   stop)           do_stop ;;
   list)           do_list ;;
+  catalog)        do_catalog ;;
+  state)          state_text ;;
   levels)         digirig_levels ;;   # used by the services after a (re)start
-  -h|--help|help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' ;;
   *)              [[ $# -eq 2 ]] || { echo "Usage: radio <radio> <mode>   (see: radio list)" >&2; exit 2; }
                   run_mode "$1" "$2" ;;
 esac

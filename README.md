@@ -47,7 +47,8 @@ rule, the user services, the `radio` command and the app-menu entry.
 After installing:
 
 1. Log out and back in (for serial-port access).
-2. Start **Radio Station** from the app menu, or run `radio`.
+2. Start **Radio Station** from the app menu, or run `radio`. On a tablet, use
+   **Radio Station (Touch)** instead (or run `radio-touch`); see [Touchscreen](#touchscreen-tablets).
 
 If you skipped Pat's setup during install, run `pat --mycall YOURCALL init` before using Winlink. (Pat 1.0.1 exits with "Missing mycall" if you run plain `pat init` before it has a callsign.)
 
@@ -64,7 +65,9 @@ Your `radio.conf` isn't tracked by git, so updates never overwrite it.
 
     radio stop
     systemctl --user disable --now pat.service
-    rm ~/.local/bin/radio ~/.local/bin/pat ~/.local/share/applications/radio.desktop
+    systemctl --user stop radio-touch.service
+    rm ~/.local/bin/radio ~/.local/bin/radio-touch ~/.local/bin/pat
+    rm ~/.local/share/applications/radio.desktop ~/.local/share/applications/radio-touch.desktop
     rm ~/.config/systemd/user/pat.service ~/.config/systemd/user/radio-*.service
     sudo rm /etc/udev/rules.d/70-radio-digirig.rules
     sudo dnf remove graywolf htcommander tncd     # optional
@@ -78,12 +81,28 @@ Pat's mail and settings stay in `~/.config/pat` and `~/.local/share/pat`.
     radio status             # what's running
     radio stop               # stop all bridges
     radio list               # every radio and mode
+    radio-touch              # the same menu as a touchscreen page
+
+### Touchscreen (tablets)
+
+**Radio Station (Touch)** in the app menu (or `radio-touch`) opens the menu as a
+full-window page at http://127.0.0.1:8082, made for 7–10" tablets: big keys for
+each radio and mode, a status display showing what's running, and a Stop key that's
+always there. Radios that can be detected show whether they're plugged in, and the
+display warns when a USB port keeps dropping (a sign of RF getting into the cable).
+Press F11 in the browser for full screen.
+
+The page runs the same `radio` command as the terminal menu, so the two never
+disagree. It only listens on this computer (127.0.0.1) and only accepts actions
+from its own page. Graywolf's one-time admin password is set in a terminal
+window; the page opens one for you.
 
 ## Files
 
 - `radio.conf.example` — settings template; the installer copies it to `radio.conf`
   (your callsign and radio settings, not tracked by git)
-- `bin/radio` — the menu
+- `bin/radio` — the menu (terminal)
+- `bin/radio-touch`, `touch/index.html` — the touchscreen page (service: `radio-touch`)
 - `templates/` — Dire Wolf and tncd configs (filled in from radio.conf when a mode starts;
   the generated copies go in `~/.local/state/radio/`)
 - `systemd/` — user services: `radio-direwolf@`, `radio-tncd@`, `radio-graywolf@`, `pat`
@@ -108,6 +127,7 @@ Pat's mail and settings stay in `~/.config/pat` and `~/.local/share/pat`.
 | 8001 | Dire Wolf KISS (when Dire Wolf is the bridge) |
 | 8080 | Graywolf web page |
 | 8081 | Pat web page |
+| 8082 | Radio Station touch page |
 
 The Digirig udev rule is adapted from
 [EmComm Tools OS Community](https://github.com/thetechprepper/emcomm-tools-os-community)

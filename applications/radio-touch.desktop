@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Radio Station (Touch)
+Comment=Touchscreen menu: pick a radio and mode, see what's running, stop
+Exec=radio-touch
+Icon=network-wireless
+Terminal=false
+Categories=HamRadio;Network;
+Keywords=winlink;aprs;packet;pat;graywolf;direwolf;touch;tablet;
