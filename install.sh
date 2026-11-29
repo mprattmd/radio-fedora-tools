@@ -24,6 +24,10 @@ ask()  {   # ask <prompt> <var> — fails cleanly when there's no keyboard to an
   [[ -t 0 ]] || { echo "This installer asks a few questions; run it in a terminal."; exit 1; }
   read -rp "$1" "$2"
 }
+fetch() {   # fetch <out> <url> — visible progress; gives up on a stalled download and retries
+  curl -fL --progress-bar --retry 3 --retry-delay 5 --connect-timeout 20 \
+       --speed-limit 1024 --speed-time 60 -o "$1" "$2"
+}
 yes_no() {   # yes_no <question> — default yes
   local a; ask "$1 [Y/n] " a
   [[ ! "$a" =~ ^[Nn] ]]
@@ -113,8 +117,8 @@ tag=$(curl -fsSL https://api.github.com/repos/chrissnell/graywolf/releases/lates
         | grep -oE '"tag_name": *"[^"]+"' | cut -d'"' -f4)
 ver=${tag#v}
 rpm="graywolf-$ver-1.x86_64.rpm"
-curl -fsSL -o "$WORK/$rpm"          "https://github.com/chrissnell/graywolf/releases/download/$tag/$rpm"
-curl -fsSL -o "$WORK/checksums.txt" "https://github.com/chrissnell/graywolf/releases/download/$tag/checksums.txt"
+fetch "$WORK/$rpm"          "https://github.com/chrissnell/graywolf/releases/download/$tag/$rpm"
+fetch "$WORK/checksums.txt" "https://github.com/chrissnell/graywolf/releases/download/$tag/checksums.txt"
 (cd "$WORK" && grep " $rpm\$" checksums.txt | sha256sum -c -)
 sudo dnf install -y "$WORK/$rpm"
 # Its package turns on a system-wide service; the menu runs Graywolf per radio instead.
@@ -123,7 +127,8 @@ sudo systemctl disable --now graywolf.service 2>/dev/null || true
 # ---------------------------------------------------------------------------
 step "HTCommander (latest release from GitHub)"
 # The project doesn't publish checksums, so this one is downloaded as-is.
-curl -fsSL -o "$WORK/htcommander-linux-x64.rpm" \
+note "Downloading about 45 MB; the bar below shows progress."
+fetch "$WORK/htcommander-linux-x64.rpm" \
   https://github.com/Ylianst/HTCommander/releases/latest/download/htcommander-linux-x64.rpm
 sudo dnf install -y "$WORK/htcommander-linux-x64.rpm"
 
@@ -134,7 +139,7 @@ step "Pat (Winlink mail program, latest release from GitHub)"
 tag=$(curl -fsSL https://api.github.com/repos/la5nta/pat/releases/latest \
         | grep -oE '"tag_name": *"[^"]+"' | cut -d'"' -f4)
 ver=${tag#v}
-curl -fsSL -o "$WORK/pat.tar.gz" \
+fetch "$WORK/pat.tar.gz" \
   "https://github.com/la5nta/pat/releases/download/$tag/pat_${ver}_linux_amd64.tar.gz"
 tar -xzf "$WORK/pat.tar.gz" -C "$WORK" --warning=no-unknown-keyword
 mkdir -p "$HOME/.local/bin"
