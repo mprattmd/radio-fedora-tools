@@ -216,7 +216,7 @@ check_callsign() {
 }
 
 check_pat() {
-  [[ -f "$PAT_CONF" ]] || die "Pat isn't set up yet. Run:  pat init"
+  [[ -f "$PAT_CONF" ]] || die "Pat isn't set up yet. Run:  pat --mycall ${CALLSIGN:-YOURCALL} init"
   python3 -I - "$PAT_CONF" <<'PY' || die "Pat's config is missing your callsign. Run:  pat configure"
 import json, sys
 p = sys.argv[1]

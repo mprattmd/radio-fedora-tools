@@ -49,7 +49,7 @@ After installing:
 1. Log out and back in (for serial-port access).
 2. Start **Radio Station** from the app menu, or run `radio`.
 
-If you skipped Pat's setup during install, run `pat init` before using Winlink.
+If you skipped Pat's setup during install, run `pat --mycall YOURCALL init` before using Winlink. (Pat 1.0.1 exits with "Missing mycall" if you run plain `pat init` before it has a callsign.)
 
 The repository can live anywhere, but `~/radio` is assumed in the docs. If you move
 it later, re-run `./setup-user.sh` from the new place.
@@ -92,7 +92,7 @@ Pat's mail and settings stay in `~/.config/pat` and `~/.local/share/pat`.
 
 ## One-time setup in each program
 
-- **Pat:** `pat init` (callsign, Winlink password, grid square).
+- **Pat:** `pat --mycall YOURCALL init` (callsign, Winlink password, grid square).
 - **HTCommander:** File → Settings → Services → enable **AGWPE Server**, port 8000.
 - **Graywolf:** the first time you pick a Graywolf mode for a radio, the menu asks for an
   admin password and then shows a short checklist for its web page.

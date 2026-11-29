@@ -161,12 +161,12 @@ else
   note "Pat will ask for:"
   note "  • your callsign: type $CALLSIGN"
   note "  • your Winlink password (no account yet? make one at https://winlink.org," \
-       "    or answer 'n' below and run  pat init  later)" \
+       "    or answer 'n' below and run  pat --mycall $CALLSIGN init  later)" \
        "  • your grid square, 4 or 6 characters (e.g. EM73)"
   if yes_no "    Set up Pat now?"; then
-    "$PAT" init || note "!! Pat setup didn't finish. Run it again later:  pat init"
+    "$PAT" --mycall "$CALLSIGN" init || note "!! Pat setup didn't finish. Run it again later:  pat --mycall $CALLSIGN init"
   else
-    note "Skipped. Run it later:  pat init"
+    note "Skipped. Run it later:  pat --mycall $CALLSIGN init"
   fi
 fi
 if pat_ready; then
@@ -198,7 +198,7 @@ check_cmd "$HOME/.local/bin/radio" "the radio command" "./setup-user.sh"
 [[ -f /etc/udev/rules.d/70-radio-digirig.rules ]] && ok "Digirig device rule" || bad "Digirig device rule is missing" "re-run ./install.sh"
 getent group dialout | grep -qw "$USER" && ok "serial-port permission (active after you log out and in)" \
   || bad "not in the dialout group" "sudo usermod -aG dialout $USER"
-pat_ready && ok "Pat is set up for $CALLSIGN" || bad "Pat isn't set up yet" "pat init"
+pat_ready && ok "Pat is set up for $CALLSIGN" || bad "Pat isn't set up yet" "pat --mycall $CALLSIGN init"
 
 # ---------------------------------------------------------------------------
 printf '\n\033[1m==> Setup steps for your radio(s)\033[0m\n'
