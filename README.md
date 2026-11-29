@@ -23,7 +23,7 @@ menu just makes sure only one bridge runs at a time.
 
 ## Install
 
-    git clone <this repository's URL> ~/radio
+    git clone https://github.com/mprattmd/radio-fedora-tools.git ~/radio
     cd ~/radio
     ./install.sh             # asks for your callsign, then for sudo
 
