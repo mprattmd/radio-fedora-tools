@@ -1,0 +1,5 @@
+# Your own settings (callsign, Bluetooth address) — created from radio.conf.example
+radio.conf
+# Local backups
+.backup-*/
+*.bak

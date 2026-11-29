@@ -1,0 +1,111 @@
+# Radio Station
+
+One menu for VHF/UHF Winlink email, APRS and packet on Fedora, for:
+
+| Radio | Bridge on the laptop | Modes |
+|---|---|---|
+| Digirig Mobile + any FM radio | Dire Wolf, or Graywolf | Winlink 1200/9600, APRS + packet terminal, Winlink via Graywolf (experimental) |
+| BTECH UV-Pro | HTCommander | HTCommander with its own Winlink, or Winlink in Pat through HTCommander |
+| Kenwood TH-D75 (USB) | tncd, or Graywolf | Winlink, APRS + packet terminal, Winlink via Graywolf (experimental) |
+| Kenwood TH-D75 (Bluetooth) | tncd | Winlink |
+| RadioFoundry radio (USB, KISS packet mode) | tncd | Winlink |
+| No radio | — | Winlink over the internet (Telnet) |
+
+Winlink mail normally lives in **Pat** (http://localhost:8081); with the UV-Pro you can also use HTCommander's built-in Winlink, which keeps its own separate mailbox. Every bridge offers the
+same AGWPE connection on `localhost:8000`, so Pat never needs reconfiguring; the
+menu just makes sure only one bridge runs at a time.
+
+## Requirements
+
+- Fedora Linux on a 64-bit Intel/AMD PC (x86_64)
+- An account with sudo rights
+- Internet access while installing
+
+## Install
+
+    git clone <this repository's URL> ~/radio
+    cd ~/radio
+    ./install.sh             # asks for your callsign, then for sudo
+
+The installer is safe to re-run; each run also updates the downloaded programs
+to their latest releases. It installs:
+
+| Program | From | Used for |
+|---|---|---|
+| Dire Wolf, dialog, bluez, alsa-utils | Fedora packages | Digirig modem, the menu, Bluetooth, sound levels |
+| tncd | tncd.dev signed RPM repository | TH-D75 and RadioFoundry bridge |
+| Graywolf | GitHub latest release (checksum-verified) | APRS station, packet terminal |
+| HTCommander | GitHub latest release | UV-Pro control and bridge |
+| Pat | GitHub latest release, into `~/.local/bin` | Winlink mail |
+
+It also adds you to the `dialout` group (serial ports), installs the Digirig udev
+rule, the user services, the `radio` command and the app-menu entry.
+
+After installing:
+
+1. Log out and back in (for serial-port access).
+2. Run `pat init` once (callsign, Winlink password, grid square).
+3. Replug the Digirig if it was connected.
+4. Start **Radio Station** from the app menu, or run `radio`.
+
+The repository can live anywhere, but `~/radio` is assumed in the docs. If you move
+it later, re-run `./setup-user.sh` from the new place.
+
+## Update
+
+    cd ~/radio && git pull && ./install.sh
+
+Your `radio.conf` isn't tracked by git, so updates never overwrite it.
+
+## Uninstall
+
+    radio stop
+    systemctl --user disable --now pat.service
+    rm ~/.local/bin/radio ~/.local/bin/pat ~/.local/share/applications/radio.desktop
+    rm ~/.config/systemd/user/pat.service ~/.config/systemd/user/radio-*.service
+    sudo rm /etc/udev/rules.d/70-radio-digirig.rules
+    sudo dnf remove graywolf htcommander tncd     # optional
+
+Pat's mail and settings stay in `~/.config/pat` and `~/.local/share/pat`.
+
+## Use
+
+    radio                    # menu (also "Radio Station" in the app menu)
+    radio digirig winlink    # start a mode directly
+    radio status             # what's running
+    radio stop               # stop all bridges
+    radio list               # every radio and mode
+
+## Files
+
+- `radio.conf.example` — settings template; the installer copies it to `radio.conf`
+  (your callsign and radio settings, not tracked by git)
+- `bin/radio` — the menu
+- `templates/` — Dire Wolf and tncd configs (filled in from radio.conf when a mode starts;
+  the generated copies go in `~/.local/state/radio/`)
+- `systemd/` — user services: `radio-direwolf@`, `radio-tncd@`, `radio-graywolf@`, `pat`
+- `udev/` — gives the Digirig stable names: `/dev/digirig-ptt` and sound card `DIGIRIG`
+- Graywolf keeps one saved setup per radio in `~/.local/share/radio/graywolf-<radio>/`
+
+## One-time setup in each program
+
+- **Pat:** `pat init` (callsign, Winlink password, grid square).
+- **HTCommander:** File → Settings → Services → enable **AGWPE Server**, port 8000.
+- **Graywolf:** the first time you pick a Graywolf mode for a radio, the menu asks for an
+  admin password and then shows a short checklist for its web page.
+- **TH-D75:** Menu 983 sets the KISS interface (USB or Bluetooth); press TNC until KISS shows.
+- **RadioFoundry radio:** Tools > APRS: KISS on USB **On**, KISS mode **Packet**; tune the gateway's FM channel.
+- **UV-Pro:** HTCommander connects to it over Bluetooth directly.
+
+## Ports
+
+| Port | Used by |
+|---|---|
+| 8000 | the active bridge (AGWPE) — Pat connects here |
+| 8001 | Dire Wolf KISS (when Dire Wolf is the bridge) |
+| 8080 | Graywolf web page |
+| 8081 | Pat web page |
+
+The Digirig udev rule is adapted from
+[EmComm Tools OS Community](https://github.com/thetechprepper/emcomm-tools-os-community)
+(Apache-2.0, The Tech Prepper LLC).

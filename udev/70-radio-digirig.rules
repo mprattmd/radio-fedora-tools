@@ -1,0 +1,18 @@
+# Radio Station: stable names for the Digirig Mobile
+# (adapted from EmComm Tools OS Community, Apache-2.0, The Tech Prepper LLC)
+#
+#  - serial port (CP2102, used for PTT via RTS)  -> /dev/digirig-ptt
+#  - sound card  (C-Media CM108-family codec)    -> ALSA card id "DIGIRIG"
+#
+# Note: 10c4:ea60 is a common CP2102 chip; if you plug in another CP2102
+# device at the same time it will also match.
+
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", \
+    GROUP="dialout", MODE="0660", SYMLINK+="digirig-ptt"
+
+# Digirig Mobile v1.9+ codec
+SUBSYSTEM=="sound", KERNEL=="card*", ATTRS{idVendor}=="0d8c", ATTRS{idProduct}=="013c", \
+    ATTR{id}="DIGIRIG"
+# Original Digirig Mobile codec
+SUBSYSTEM=="sound", KERNEL=="card*", ATTRS{idVendor}=="0d8c", ATTRS{idProduct}=="0012", \
+    ATTR{id}="DIGIRIG"

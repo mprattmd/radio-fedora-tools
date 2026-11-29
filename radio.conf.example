@@ -1,0 +1,41 @@
+# Radio Station settings — edit these, then re-run your mode from the menu.
+# Values are read by bin/radio each time it starts a mode.
+# install.sh creates radio.conf from radio.conf.example and asks for your callsign.
+
+CALLSIGN=""
+
+# --- Digirig Mobile (any FM radio) ---------------------------------------
+# The udev rule in udev/ names the Digirig's sound card "DIGIRIG"
+# and its serial port /dev/digirig-ptt, so these normally never change.
+DIGIRIG_AUDIO="plughw:CARD=DIGIRIG,0"
+DIGIRIG_PTT="/dev/digirig-ptt"
+# Sound levels, applied every time a Digirig mode starts (the desktop's
+# sound settings tend to push them back to 100%). Auto Gain Control is
+# always turned off — it distorts packet audio.
+#   RX = audio from the radio into the laptop ("Mic" capture).
+#        Aim for Dire Wolf "audio level" around 50 on received packets.
+#   TX = audio from the laptop to the radio ("Speaker" playback).
+#        Raise it if the gateway never answers; lower it if it sounds harsh.
+DIGIRIG_RX_LEVEL="35%"
+DIGIRIG_TX_LEVEL="38%"
+
+# --- Kenwood TH-D75 --------------------------------------------------------
+# USB: "auto" finds the radio under /dev/serial/by-id, else /dev/ttyACM0.
+D75_SERIAL="auto"
+# Over-the-air speed the radio's TNC is set to: 1200 or 9600.
+D75_BAUD="1200"
+# Bluetooth address (AA:BB:CC:DD:EE:FF). Leave empty and the menu will
+# offer your paired devices the first time you pick "TH-D75 (Bluetooth)".
+D75_BT_ADDR=""
+
+# --- RadioFoundry radio (MD-UV390, DM-32UV...) -----------------------------
+# USB: "auto" finds the radio by its USB ID (1fc9:0094), else set a port
+# such as /dev/ttyACM0. On the radio: Tools > APRS, KISS on USB On, KISS mode Packet.
+RF_SERIAL="auto"
+
+# --- Web pages ---------------------------------------------------------------
+PAT_URL="http://localhost:8081"
+GRAYWOLF_URL="http://localhost:8080"
+
+# Open the browser automatically after starting a mode (yes/no).
+OPEN_BROWSER="yes"

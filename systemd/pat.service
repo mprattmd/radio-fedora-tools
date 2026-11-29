@@ -1,0 +1,11 @@
+[Unit]
+Description=Pat Winlink web UI
+After=network-online.target
+
+[Service]
+# Pat always talks to whichever bridge the radio menu started on localhost:8000.
+ExecStart=%h/.local/bin/pat http --addr localhost:8081
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

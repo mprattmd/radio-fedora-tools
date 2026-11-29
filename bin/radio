@@ -1,0 +1,659 @@
+#!/usr/bin/env bash
+# radio — Radio Station: one menu for VHF/UHF Winlink, APRS and packet.
+#
+# Every radio "bridge" (Dire Wolf, tncd, Graywolf, HTCommander) offers the
+# same AGWPE connection on localhost:8000, and Pat always talks to that.
+# This script makes sure exactly one bridge is running at a time.
+#
+#   radio                     open the menu
+#   radio <radio> <mode>      start a mode directly (see: radio list)
+#   radio status              show what's running
+#   radio stop                stop everything
+#   radio list                list radios and modes
+#   radio levels              re-apply the Digirig sound levels from radio.conf
+#
+# Settings: radio.conf in the Radio Station folder (normally ~/radio)
+
+set -uo pipefail
+
+# The repo folder this script lives in (followed through the ~/.local/bin/radio link).
+RADIO_HOME="${RADIO_HOME:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)}"
+CONF="$RADIO_HOME/radio.conf"
+TEMPLATES="$RADIO_HOME/templates"
+STATE="$HOME/.local/state/radio"
+DATA="$HOME/.local/share/radio"
+LAST="$STATE/last-mode"
+AGW_PORT=8000
+PAT_PORT=8081
+GW_PORT=8080
+PAT_BIN="$HOME/.local/bin/pat"
+PAT_CONF="$HOME/.config/pat/config.json"
+
+mkdir -p "$STATE" "$DATA"
+# First run from a fresh copy: start from the example settings.
+[[ -f "$CONF" || ! -f "$CONF.example" ]] || cp "$CONF.example" "$CONF"
+# shellcheck source=/dev/null
+source "$CONF" || { echo "Can't read $CONF" >&2; exit 1; }
+
+INTERACTIVE=0          # set to 1 when running from the menu
+TITLE="Radio Station — ${CALLSIGN:-no callsign}"
+
+# ---------------------------------------------------------------------------
+# Catalog of radios and modes:  id|label
+# ---------------------------------------------------------------------------
+radios() {
+  cat <<'EOF'
+digirig|Digirig Mobile (any FM radio)
+uvpro|BTECH UV-Pro (HTCommander)
+d75usb|Kenwood TH-D75 (USB)
+d75bt|Kenwood TH-D75 (Bluetooth)
+rfoundry|RadioFoundry radio (USB KISS: MD-UV390, DM-32UV...)
+internet|Internet only (no radio)
+EOF
+}
+
+modes_for() {
+  case "$1" in
+    digirig) cat <<'EOF'
+winlink|Winlink email, 1200 baud (Pat + Dire Wolf)
+winlink9600|Winlink email, 9600 baud (Pat + Dire Wolf, data-port radios)
+graywolf|APRS station + packet terminal (Graywolf)
+winlink-gw|Winlink via Graywolf (experimental)
+EOF
+    ;;
+    uvpro) cat <<'EOF'
+htc|HTCommander (control, APRS, map, terminal, its own Winlink)
+winlink|Winlink email in Pat (through HTCommander)
+EOF
+    ;;
+    d75usb) cat <<'EOF'
+winlink|Winlink email (Pat + tncd)
+graywolf|APRS station + packet terminal (Graywolf)
+winlink-gw|Winlink via Graywolf (experimental)
+EOF
+    ;;
+    d75bt) cat <<'EOF'
+winlink|Winlink email (Pat + tncd)
+EOF
+    ;;
+    rfoundry) cat <<'EOF'
+winlink|Winlink email (Pat + tncd, radio in KISS packet mode)
+EOF
+    ;;
+    internet) cat <<'EOF'
+winlink|Winlink email over the internet (Pat, Telnet)
+EOF
+    ;;
+    *) return 1 ;;
+  esac
+}
+
+label_of() { radios | awk -F'|' -v id="$1" '$1==id{print $2}'; }
+mode_label() { modes_for "$1" | awk -F'|' -v id="$2" '$1==id{print $2}'; }
+
+# ---------------------------------------------------------------------------
+# Output helpers
+# ---------------------------------------------------------------------------
+say() { printf '%s\n' "$*"; }
+
+show() {   # show <title> <text>  — final message
+  if (( INTERACTIVE )) && command -v dialog >/dev/null; then
+    dialog --title "$1" --msgbox "$2" 0 0
+    clear
+  fi
+  printf '\n== %s ==\n%s\n' "$1" "$2"
+}
+
+die() {
+  show "Can't start" "$*"
+  exit 1
+}
+
+need() {   # need <command> <what>
+  command -v "$1" >/dev/null 2>&1 || \
+    die "$2 isn't installed yet.
+
+Run the installer:  $RADIO_HOME/install.sh"
+}
+
+open_url() {
+  [[ "${OPEN_BROWSER:-yes}" == "yes" ]] || return 0
+  xdg-open "$1" >/dev/null 2>&1 &
+}
+
+# ---------------------------------------------------------------------------
+# Ports and services
+# ---------------------------------------------------------------------------
+port_open() { ss -Hltn "sport = :$1" 2>/dev/null | grep -q .; }
+
+wait_port() {   # wait_port <port> <seconds>
+  local i
+  for (( i = 0; i < $2; i++ )); do
+    port_open "$1" && return 0
+    sleep 1
+  done
+  return 1
+}
+
+port_owner() { ss -Hltnp "sport = :$1" 2>/dev/null | grep -oE 'users:\(\("[^"]+"' | cut -d'"' -f2 | head -1; }
+
+bridge_units() {
+  systemctl --user list-units --plain --no-legend --state=active \
+    'radio-direwolf@*' 'radio-tncd@*' 'radio-graywolf@*' 2>/dev/null | awk '{print $1}'
+}
+
+htc_running() { pgrep -x htcommander >/dev/null 2>&1; }
+
+stop_all() {   # stop_all [keep-htc]
+  local u
+  for u in $(bridge_units); do
+    systemctl --user stop "$u"
+  done
+  if [[ "${1:-}" != "keep-htc" ]] && htc_running; then
+    say "Closing HTCommander (it holds port $AGW_PORT)..."
+    pkill -x htcommander
+  fi
+  local i
+  for (( i = 0; i < 10; i++ )); do
+    port_open "$AGW_PORT" || return 0
+    # When keeping HTCommander, it's fine for it to own the port.
+    [[ "${1:-}" == "keep-htc" && "$(port_owner $AGW_PORT)" == htcommander* ]] && return 0
+    sleep 1
+  done
+  die "Port $AGW_PORT is still in use by: $(port_owner $AGW_PORT)
+
+Close that program and try again."
+}
+
+start_unit() {   # start_unit <unit> <description>
+  systemctl --user reset-failed "$1" 2>/dev/null
+  if ! systemctl --user start "$1"; then
+    die "$2 failed to start.
+
+See what went wrong:  journalctl --user -u $1 -n 30"
+  fi
+  sleep 2
+  systemctl --user is-active --quiet "$1" || \
+    die "$2 started, then stopped.
+
+Last log lines:
+$(journalctl --user -u "$1" -n 12 --no-pager -o cat 2>/dev/null)"
+}
+
+restart_pat() {
+  [[ -x "$PAT_BIN" ]] || die "Pat isn't installed at $PAT_BIN."
+  systemctl --user restart pat || die "Pat failed to start: journalctl --user -u pat -n 30"
+  wait_port "$PAT_PORT" 15 || die "Pat started but its web page (port $PAT_PORT) never came up.
+
+journalctl --user -u pat -n 30"
+}
+
+# ---------------------------------------------------------------------------
+# Config rendering
+# ---------------------------------------------------------------------------
+sed_esc() { printf '%s' "$1" | sed -e 's/[\\|&]/\\&/g'; }
+
+render() {   # render <template> <output>
+  sed -e "s|{{CALLSIGN}}|$(sed_esc "$CALLSIGN")|g" \
+      -e "s|{{DIGIRIG_AUDIO}}|$(sed_esc "$DIGIRIG_AUDIO")|g" \
+      -e "s|{{DIGIRIG_PTT}}|$(sed_esc "$DIGIRIG_PTT")|g" \
+      -e "s|{{D75_SERIAL}}|$(sed_esc "${D75_DEV:-}")|g" \
+      -e "s|{{D75_BAUD}}|$(sed_esc "$D75_BAUD")|g" \
+      -e "s|{{D75_BT_ADDR}}|$(sed_esc "$D75_BT_ADDR")|g" \
+      -e "s|{{RF_SERIAL}}|$(sed_esc "${RF_DEV:-}")|g" \
+      "$TEMPLATES/$1" > "$STATE/$2"
+}
+
+set_conf() {   # set_conf <KEY> <value>  — save a value back to radio.conf
+  sed -i "s|^$1=.*|$1=\"$(sed_esc "$2")\"|" "$CONF"
+}
+
+# ---------------------------------------------------------------------------
+# Pre-flight checks
+# ---------------------------------------------------------------------------
+check_callsign() {
+  [[ -n "${CALLSIGN:-}" ]] || die "Set CALLSIGN in $CONF first."
+}
+
+check_pat() {
+  [[ -f "$PAT_CONF" ]] || die "Pat isn't set up yet. Run:  pat init"
+  python3 -I - "$PAT_CONF" <<'PY' || die "Pat's config is missing your callsign. Run:  pat configure"
+import json, sys
+p = sys.argv[1]
+c = json.load(open(p))
+if not c.get("mycall"):
+    sys.exit(1)
+# Pat must talk AGWPE to localhost:8000 — fix it quietly if not.
+changed = False
+if c.get("ax25", {}).get("engine") != "agwpe":
+    c.setdefault("ax25", {})["engine"] = "agwpe"; changed = True
+if c.get("agwpe", {}).get("addr") != "localhost:8000":
+    c["agwpe"] = {"addr": "localhost:8000", "radio_port": 0}; changed = True
+if changed:
+    import shutil; shutil.copy(p, p + ".bak")
+    json.dump(c, open(p, "w"), indent=2)
+PY
+}
+
+check_dialout() {
+  id -nG | grep -qw dialout || die "Your account can't use serial ports yet.
+
+If you just ran the installer, log out and back in.
+Otherwise run:  sudo usermod -aG dialout $USER  (then log out and back in)"
+}
+
+check_digirig() {
+  check_dialout
+  [[ -e "$DIGIRIG_PTT" ]] || die "The Digirig's serial port ($DIGIRIG_PTT) isn't there.
+
+Is the Digirig plugged in? If it is, the device rule may not be
+installed yet — run $RADIO_HOME/install.sh."
+  if [[ "$DIGIRIG_AUDIO" == *CARD=DIGIRIG* ]] && ! grep -q '\[DIGIRIG *\]' /proc/asound/cards; then
+    die "The Digirig's sound card isn't showing up as DIGIRIG.
+
+Sound cards found:
+$(cat /proc/asound/cards)
+
+Unplug and replug the Digirig. If it still isn't named DIGIRIG,
+set DIGIRIG_AUDIO in $CONF (for example plughw:CARD=Device,0)."
+  fi
+  digirig_levels
+}
+
+digirig_levels() {   # set receive/transmit levels and turn off Auto Gain Control
+  local card="DIGIRIG"
+  [[ "$DIGIRIG_AUDIO" =~ CARD=([^,]+) ]] && card="${BASH_REMATCH[1]}"
+  amixer -q -c "$card" sset 'Auto Gain Control' off 2>/dev/null
+  amixer -q -c "$card" sset Mic "${DIGIRIG_RX_LEVEL:-40%}" cap 2>/dev/null
+  amixer -q -c "$card" sset Mic playback mute 2>/dev/null   # no radio audio looped to the speaker
+  amixer -q -c "$card" sset Speaker "${DIGIRIG_TX_LEVEL:-38%}" unmute 2>/dev/null
+  say "Digirig levels: receive ${DIGIRIG_RX_LEVEL:-40%}, transmit ${DIGIRIG_TX_LEVEL:-38%}, auto gain off"
+}
+
+find_d75_serial() {
+  D75_DEV="$D75_SERIAL"
+  if [[ "$D75_SERIAL" == "auto" ]]; then
+    D75_DEV=$(ls /dev/serial/by-id/* 2>/dev/null | grep -iE 'kenwood|jvc|th-?d7' | head -1)
+    [[ -n "$D75_DEV" ]] || D75_DEV=$(ls /dev/ttyACM* 2>/dev/null | head -1)
+  fi
+  [[ -n "$D75_DEV" && -e "$D75_DEV" ]] || die "The TH-D75 isn't showing up on USB.
+
+Check:
+  - the USB-C cable is a data cable and plugged in
+  - on the radio, Menu 983 (KISS interface) is set to USB
+  - the radio's TNC is in KISS mode (press TNC until KISS shows)"
+}
+
+find_rf_serial() {   # RadioFoundry firmware: USB ID 1fc9:0094
+  RF_DEV="${RF_SERIAL:-auto}"
+  if [[ "$RF_DEV" == "auto" ]]; then
+    RF_DEV=""
+    local d
+    for d in /dev/serial/by-id/* /dev/ttyACM*; do
+      [[ -e "$d" ]] || continue
+      if udevadm info -q property -n "$d" 2>/dev/null | grep -qx 'ID_VENDOR_ID=1fc9' &&
+         udevadm info -q property -n "$d" 2>/dev/null | grep -qx 'ID_MODEL_ID=0094'; then
+        RF_DEV="$d"; break
+      fi
+    done
+  fi
+  [[ -n "$RF_DEV" && -e "$RF_DEV" ]] || die "The RadioFoundry radio isn't showing up on USB.
+
+Check:
+  - the programming cable is plugged in and the radio is on
+  - the radio is running RadioFoundry (not stock firmware)
+  - nothing else has the port (web installer, rfoundry_debug.py)
+Or set RF_SERIAL in $CONF (for example /dev/ttyACM0)."
+}
+
+pick_d75_bt() {
+  [[ -n "$D75_BT_ADDR" ]] && return 0
+  need bluetoothctl "Bluetooth (bluez)"
+  local -a items=()
+  local mac name
+  while read -r _ mac name; do
+    [[ -n "$mac" ]] && items+=("$mac" "${name:-unknown}")
+  done < <(bluetoothctl devices Paired 2>/dev/null)
+  (( ${#items[@]} )) || die "No paired Bluetooth devices found.
+
+Pair the TH-D75 first:
+  1. On the radio, turn Bluetooth on and set Menu 983 (KISS) to Bluetooth.
+  2. In GNOME Settings → Bluetooth, pair with the TH-D75.
+Then pick this mode again."
+  if (( INTERACTIVE )); then
+    mac=$(dialog --stdout --title "Which device is your TH-D75?" \
+            --menu "Paired Bluetooth devices:" 0 0 0 "${items[@]}") || exit 0
+  else
+    die "Set D75_BT_ADDR in $CONF (paired devices: ${items[*]})"
+  fi
+  bluetoothctl trust "$mac" >/dev/null 2>&1
+  set_conf D75_BT_ADDR "$mac"
+  D75_BT_ADDR="$mac"
+}
+
+# ---------------------------------------------------------------------------
+# Graywolf: one saved setup (database) per radio
+# ---------------------------------------------------------------------------
+graywolf_checklist() {   # graywolf_checklist <profile> <winlink?>
+  local p="$1" text
+  if [[ "$p" == "digirig" ]]; then
+    text="In Graywolf ($GRAYWOLF_URL), one time:
+  • Station callsign: $CALLSIGN
+  • Audio device: DIGIRIG (the Digirig's USB sound card)
+  • Channel 0: Modem mode, 1200 baud
+  • Push-to-talk: serial RTS on $DIGIRIG_PTT"
+  else
+    text="In Graywolf ($GRAYWOLF_URL), one time:
+  • Station callsign: $CALLSIGN
+  • KISS interfaces → add a Serial interface
+      device: ${D75_DEV:-/dev/ttyACM0}, Mode: TNC (not Modem)"
+  fi
+  text+="
+
+For Winlink through Graywolf, also:
+  • Channels → channel 0 mode: APRS + Packet
+  • AGW Interface: enabled, listen 127.0.0.1:8000,
+    callsigns: $CALLSIGN"
+  printf '%s' "$text"
+}
+
+graywolf_prepare() {   # graywolf_prepare <profile>
+  local dir="$DATA/graywolf-$1"
+  mkdir -p "$dir"
+  if [[ ! -f "$dir/graywolf.db" ]]; then
+    clear 2>/dev/null
+    say "First time using Graywolf with this radio ($1)."
+    say "Choose an admin password for Graywolf's web page (8+ characters)."
+    graywolf auth set-password -config "$dir/graywolf.db" || die "Graywolf password wasn't set."
+    GW_FIRST=1
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# HTCommander (UV-Pro)
+# ---------------------------------------------------------------------------
+start_htc() {
+  need htcommander "HTCommander"
+  if ! htc_running; then
+    setsid -f htcommander >/dev/null 2>&1
+    sleep 2
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Start a mode
+# ---------------------------------------------------------------------------
+run_mode() {   # run_mode <radio> <mode>
+  local radio="$1" mode="$2" msg="" GW_FIRST=0
+  [[ -n "$(mode_label "$radio" "$mode" 2>/dev/null)" ]] || \
+    die "Unknown radio/mode: $radio $mode   (see: radio list)"
+  check_callsign
+  local title
+  title="$(label_of "$radio") — $(mode_label "$radio" "$mode")"
+  (( INTERACTIVE )) && clear
+  say "Starting: $title"
+
+  case "$radio:$mode" in
+    digirig:winlink|digirig:winlink9600)
+      need direwolf "Dire Wolf"; check_pat; check_digirig
+      local baud=1200; [[ "$mode" == winlink9600 ]] && baud=9600
+      stop_all
+      render "direwolf-digirig-$baud.conf" "direwolf-digirig-$baud.conf"
+      start_unit "radio-direwolf@digirig-$baud.service" "Dire Wolf"
+      wait_port "$AGW_PORT" 15 || die "Dire Wolf is running but port $AGW_PORT never opened.
+
+journalctl --user -u radio-direwolf@digirig-$baud -n 30"
+      restart_pat
+      open_url "$PAT_URL"
+      msg="Dire Wolf is running on the Digirig ($baud baud).
+Pat is ready: $PAT_URL
+
+Tune the radio to your gateway's frequency, then in Pat:
+Connect → AX.25 → gateway callsign (find one: pat rmslist -m packet -s)
+
+Watch the modem:  journalctl --user -u radio-direwolf@digirig-$baud -f"
+      ;;
+
+    d75usb:winlink|d75bt:winlink)
+      need tncd "tncd"; check_pat
+      local prof
+      if [[ "$radio" == d75usb ]]; then
+        check_dialout; find_d75_serial; prof=d75-usb
+      else
+        pick_d75_bt; prof=d75-bt
+      fi
+      stop_all
+      render "tncd-$prof.ini" "tncd-$prof.ini"
+      start_unit "radio-tncd@$prof.service" "tncd"
+      wait_port "$AGW_PORT" 20 || die "tncd is running but port $AGW_PORT never opened.
+
+journalctl --user -u radio-tncd@$prof -n 30"
+      restart_pat
+      open_url "$PAT_URL"
+      msg="tncd is connected to the TH-D75 (${D75_DEV:-$D75_BT_ADDR}, $D75_BAUD baud).
+Pat is ready: $PAT_URL
+
+On the radio: TNC in KISS mode, tuned to your gateway's frequency.
+In Pat: Connect → AX.25 → gateway callsign.
+
+Watch the bridge:  journalctl --user -u radio-tncd@$prof -f"
+      ;;
+
+    rfoundry:winlink)
+      need tncd "tncd"; check_pat; check_dialout; find_rf_serial
+      stop_all
+      render "tncd-rfoundry-usb.ini" "tncd-rfoundry-usb.ini"
+      start_unit "radio-tncd@rfoundry-usb.service" "tncd"
+      wait_port "$AGW_PORT" 20 || die "tncd is running but port $AGW_PORT never opened.
+
+journalctl --user -u radio-tncd@rfoundry-usb -n 30"
+      restart_pat
+      open_url "$PAT_URL"
+      msg="tncd is connected to the RadioFoundry radio ($RF_DEV).
+Pat is ready: $PAT_URL
+
+On the radio: tune the gateway's channel (FM), then Tools > APRS:
+KISS on USB On, KISS mode Packet. The APRS page must say
+\"$CALLSIGN-<ssid> packet on <freq>\" with no other reason line.
+In Pat: Connect → AX.25 → gateway callsign.
+
+tncd holds the serial port: close this mode (radio stop) before
+using rfoundry_debug.py or the web installer.
+Watch the bridge:  journalctl --user -u radio-tncd@rfoundry-usb -f"
+      ;;
+
+    digirig:graywolf|digirig:winlink-gw|d75usb:graywolf|d75usb:winlink-gw)
+      need graywolf "Graywolf"
+      local prof=digirig
+      if [[ "$radio" == d75usb ]]; then
+        check_dialout; find_d75_serial; prof=d75
+      else
+        check_digirig
+      fi
+      [[ "$mode" == winlink-gw ]] && check_pat
+      stop_all
+      graywolf_prepare "$prof"
+      start_unit "radio-graywolf@$prof.service" "Graywolf"
+      wait_port "$GW_PORT" 20 || die "Graywolf is running but its web page never came up.
+
+journalctl --user -u radio-graywolf@$prof -n 30"
+      open_url "$GRAYWOLF_URL"
+      if [[ "$mode" == graywolf ]]; then
+        msg="Graywolf is running: $GRAYWOLF_URL
+APRS map, messages, beacons and the AX.25 terminal are all there.
+For APRS, tune the radio to 144.390 MHz."
+        (( GW_FIRST )) && msg+="
+
+$(graywolf_checklist "$prof")"
+      else
+        if wait_port "$AGW_PORT" 10; then
+          restart_pat
+          open_url "$PAT_URL"
+          msg="Graywolf is the modem, and Pat is ready: $PAT_URL
+(Experimental — if connects fail, use the regular Winlink mode.)
+
+Make sure Graywolf's channel 0 mode is APRS + Packet,
+and the radio is tuned to your gateway's frequency."
+        else
+          msg="Graywolf is running, but its AGW Interface isn't on yet,
+so Pat can't use it.
+
+$(graywolf_checklist "$prof")
+
+Then pick this mode again."
+        fi
+      fi
+      ;;
+
+    uvpro:htc)
+      stop_all keep-htc
+      start_htc
+      msg="HTCommander is open. Connect to your UV-Pro from its window.
+
+Radio control, APRS, map, terminal, BBS and Winlink email are all
+in HTCommander. Its Winlink tunes the UV-Pro to the gateway for you.
+
+Mail sent or received in HTCommander stays in HTCommander's mailbox;
+it won't appear in Pat (and Pat's mail won't appear here)."
+      ;;
+
+    uvpro:winlink)
+      check_pat
+      stop_all keep-htc
+      start_htc
+      if ! port_open "$AGW_PORT"; then
+        say ""
+        say "In HTCommander:"
+        say "  1. Connect to your UV-Pro."
+        say "  2. File → Settings → Services → enable AGWPE Server (port $AGW_PORT)."
+        say "     (only needed the first time)"
+        say ""
+        say "Waiting up to 3 minutes for HTCommander..."
+        wait_port "$AGW_PORT" 180 || die "HTCommander's AGWPE server (port $AGW_PORT) never came up.
+
+Enable it in File → Settings → Services, then pick this mode again."
+      fi
+      restart_pat
+      open_url "$PAT_URL"
+      msg="HTCommander is the bridge for the UV-Pro, and Pat is ready: $PAT_URL
+
+Tune the UV-Pro's VFO A to your gateway's frequency.
+In Pat: Connect → AX.25 → gateway callsign.
+Keep HTCommander open while you use Pat."
+      ;;
+
+    internet:winlink)
+      check_pat
+      stop_all
+      restart_pat
+      open_url "$PAT_URL"
+      msg="Pat is ready: $PAT_URL
+No radio in use. In Pat: Connect → Telnet."
+      ;;
+
+    *) die "Unknown radio/mode: $radio $mode" ;;
+  esac
+
+  printf '%s %s %s\n' "$radio" "$mode" "$(date '+%Y-%m-%d %H:%M')" > "$LAST"
+  # The switch is done: release the lock before the message box, so
+  # "radio stop" works from another window while the box is still open.
+  exec 9>&- 2>/dev/null
+  show "$title" "$msg"
+}
+
+# ---------------------------------------------------------------------------
+# Status, stop, list
+# ---------------------------------------------------------------------------
+status_text() {
+  local last="none" u units owner
+  [[ -f "$LAST" ]] && read -r r m t < "$LAST" && last="$(label_of "$r") — $(mode_label "$r" "$m")  (started $t)"
+  units=$(bridge_units | tr '\n' ' ')
+  owner=$(port_owner "$AGW_PORT")
+  printf 'Last mode:    %s\n' "$last"
+  printf 'Bridge:       %s\n' "${units:-none running}"
+  printf 'Port %s:    %s\n' "$AGW_PORT" "${owner:-free}"
+  printf 'Pat:          %s  (%s)\n' "$(systemctl --user is-active pat 2>/dev/null)" "$PAT_URL"
+  if systemctl --user list-units --plain --no-legend --state=active 'radio-graywolf@*' | grep -q .; then
+    printf 'Graywolf:     running  (%s)\n' "$GRAYWOLF_URL"
+  else
+    printf 'Graywolf:     not running\n'
+  fi
+  printf 'HTCommander:  %s\n' "$(htc_running && echo running || echo 'not running')"
+}
+
+do_stop() {
+  stop_all
+  rm -f "$LAST"
+  show "Stopped" "All radio bridges are stopped and HTCommander is closed.
+Pat's web page stays up ($PAT_URL); it just can't reach a radio."
+}
+
+do_list() {
+  local id label
+  while IFS='|' read -r id label; do
+    say "$id  — $label"
+    modes_for "$id" | while IFS='|' read -r m ml; do say "    radio $id $m   ($ml)"; done
+  done < <(radios)
+}
+
+# ---------------------------------------------------------------------------
+# Menu
+# ---------------------------------------------------------------------------
+menu() {
+  need dialog "dialog (the menu program)"
+  INTERACTIVE=1
+  local last_radio="" last_mode="" choice mode
+  [[ -f "$LAST" ]] && read -r last_radio last_mode _ < "$LAST"
+
+  while true; do
+    local -a items=()
+    while IFS='|' read -r id label; do items+=("$id" "$label"); done < <(radios)
+    items+=("status" "Show what's running" "stop" "Stop everything")
+
+    choice=$(dialog --stdout --title "$TITLE" --cancel-label "Quit" \
+               --default-item "${last_radio:-digirig}" \
+               --menu "Which radio?" 0 0 0 "${items[@]}") || { clear; exit 0; }
+
+    case "$choice" in
+      status) dialog --title "Status" --msgbox "$(status_text)" 0 0; continue ;;
+      stop)   do_stop; exit 0 ;;
+    esac
+
+    local -a mitems=()
+    while IFS='|' read -r id label; do mitems+=("$id" "$label"); done < <(modes_for "$choice")
+    local def="${mitems[0]}"
+    [[ "$choice" == "$last_radio" && -n "$last_mode" ]] && def="$last_mode"
+
+    mode=$(dialog --stdout --title "$(label_of "$choice")" --cancel-label "Back" \
+             --default-item "$def" \
+             --menu "What do you want to do?" 0 0 0 "${mitems[@]}") || continue
+
+    run_mode "$choice" "$mode"
+    exit 0
+  done
+}
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+lock() {   # only one menu / mode switch at a time (status and list don't need it)
+  exec 9>"$STATE/lock"
+  flock -n 9 || { echo "radio is already switching modes in another window." >&2; exit 1; }
+}
+
+case "${1:-}" in
+  ""|stop) lock ;;
+  status|list|levels|-h|--help|help) ;;
+  *) lock ;;
+esac
+
+case "${1:-}" in
+  "")             menu ;;
+  status)         status_text ;;
+  stop)           do_stop ;;
+  list)           do_list ;;
+  levels)         digirig_levels ;;   # used by the services after a (re)start
+  -h|--help|help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *)              [[ $# -eq 2 ]] || { echo "Usage: radio <radio> <mode>   (see: radio list)" >&2; exit 2; }
+                  run_mode "$1" "$2" ;;
+esac

@@ -1,0 +1,14 @@
+[Unit]
+Description=Radio Station: Graywolf APRS station (%i)
+
+[Service]
+ExecStartPre=-%h/.local/bin/radio levels
+ExecStartPre=/usr/bin/mkdir -p %h/.local/share/radio/graywolf-%i %h/.local/share/radio/graywolf-tiles
+ExecStart=/usr/bin/graywolf \
+  -config %h/.local/share/radio/graywolf-%i/graywolf.db \
+  -history-db %h/.local/share/radio/graywolf-%i/graywolf-history.db \
+  -tile-cache-dir %h/.local/share/radio/graywolf-tiles \
+  -modem /usr/bin/graywolf-modem \
+  -http 127.0.0.1:8080
+Restart=always
+RestartSec=5

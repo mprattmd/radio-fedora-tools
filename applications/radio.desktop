@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Radio Station
+Comment=Pick a radio and mode: Winlink, APRS, packet
+Exec=radio
+Icon=network-wireless
+Terminal=true
+Categories=HamRadio;Network;
+Keywords=winlink;aprs;packet;pat;graywolf;direwolf;

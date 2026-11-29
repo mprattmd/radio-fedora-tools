@@ -1,0 +1,7 @@
+[Unit]
+Description=Radio Station: tncd KISS bridge (%i)
+
+[Service]
+ExecStart=/usr/bin/tncd -c %h/.local/state/radio/tncd-%i.ini
+Restart=always
+RestartSec=5

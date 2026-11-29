@@ -1,0 +1,10 @@
+[Unit]
+Description=Radio Station: Dire Wolf modem (%i)
+# Started and stopped by ~/radio/bin/radio — not enabled at login.
+
+[Service]
+# Re-apply Digirig levels (a USB reconnect resets them to defaults)
+ExecStartPre=-%h/.local/bin/radio levels
+ExecStart=/usr/bin/direwolf -t 0 -c %h/.local/state/radio/direwolf-%i.conf
+Restart=always
+RestartSec=5
