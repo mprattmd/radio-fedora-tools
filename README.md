@@ -27,8 +27,11 @@ menu just makes sure only one bridge runs at a time.
     cd ~/radio
     ./install.sh             # asks for your callsign, then for sudo
 
-The installer is safe to re-run; each run also updates the downloaded programs
-to their latest releases. It installs:
+The installer walks you through setup: it asks for your callsign and which
+radio(s) you have, installs everything, runs Pat's first-time setup (have your
+Winlink password and grid square ready), checks that everything installed, and
+then shows the setup steps for your radio(s). It's safe to re-run; each run also
+updates the downloaded programs to their latest releases. It installs:
 
 | Program | From | Used for |
 |---|---|---|
@@ -44,9 +47,9 @@ rule, the user services, the `radio` command and the app-menu entry.
 After installing:
 
 1. Log out and back in (for serial-port access).
-2. Run `pat init` once (callsign, Winlink password, grid square).
-3. Replug the Digirig if it was connected.
-4. Start **Radio Station** from the app menu, or run `radio`.
+2. Start **Radio Station** from the app menu, or run `radio`.
+
+If you skipped Pat's setup during install, run `pat init` before using Winlink.
 
 The repository can live anywhere, but `~/radio` is assumed in the docs. If you move
 it later, re-run `./setup-user.sh` from the new place.
