@@ -114,11 +114,64 @@ window; the page opens one for you.
 - **Pat:** `pat --mycall YOURCALL init` (callsign, Winlink password, grid square).
 - **HTCommander:** File → Settings → Services → enable **AGWPE Server**, port 8000.
 - **Graywolf:** the first time you pick a Graywolf mode for a radio, the menu asks for an
-  admin password and then shows a short checklist for its web page.
+  admin password and then shows a short checklist. Full steps: [Graywolf setup](#graywolf-setup).
 - **TH-D75:** Menu 983 sets the KISS interface (USB or Bluetooth). For Bluetooth, pair it in
   GNOME Settings first. The menu switches the TNC to KISS itself (see below).
 - **RadioFoundry radio:** Tools > APRS: KISS on USB **On**, KISS mode **Packet**; tune the gateway's FM channel.
 - **UV-Pro:** HTCommander connects to it over Bluetooth directly.
+
+## Graywolf setup
+
+Graywolf keeps a separate setup for each radio, so do this once per radio. Start the
+radio's Graywolf mode from the menu (for the TH-D75 this also tunes 144.390 and turns
+KISS on), set the admin password when asked, then open http://localhost:8080 and sign in.
+
+### TH-D75 (Bluetooth or USB)
+
+1. **Station callsign:** Settings → Station Callsign. Your callsign with an SSID, e.g.
+   `-7` (handheld) or `-9` (mobile). Save.
+2. **Channel for the radio:** Radio → Channels → **+ Add Channel**.
+   - Choose **KISS-TNC only** at the top (the audio and modem fields disappear, which is expected).
+   - Name it `TH-D75`, channel number **1**. Save. It shows "Unbound" until step 3.
+3. **Connect to the radio:** Interfaces → KISS TNC → **+ Add Interface**.
+   - Bluetooth: Interface Type **TCP Client** (not "TCP", which is a server),
+     Remote Host `127.0.0.1`, Remote Port `8002`. The menu runs a relay on that port,
+     since Graywolf can't open Bluetooth itself on Linux.
+   - USB: Interface Type **Serial**, the radio's device (e.g. `/dev/ttyACM0`).
+   - Channel **TH-D75 (1)**, Mode **TNC** (not Modem).
+   - Leave **Transmit from digipeater / beacon / iGate to this interface** checked.
+   - Save. It should show **Connected**, and the channel **● Live**.
+4. **Messages:** set the TX channel to **1** (it defaults to 0, which doesn't exist).
+5. **Position beacon** (optional, transmits): APRS → Beacons → **+ Add Beacon**.
+   - Type **position**, Channel **1**, Send to **RF only**.
+   - Turn **GPS off** and enter your latitude and longitude. Graywolf has no GPS here,
+     so a GPS beacon fails with "no GPS fix available".
+   - Path `WIDE1-1` and every `1800` seconds are fine for a handheld.
+   - Click **Beacon Now**, then look up your callsign on [aprs.fi](https://aprs.fi) to confirm
+     it went out. "Beacon sent" in Graywolf only means it reached the radio.
+6. **iGate** (optional): relays what you hear to APRS-IS; needs your APRS-IS passcode.
+
+### Digirig
+
+1. Station callsign, as above.
+2. Audio device: **DIGIRIG** (the Digirig's USB sound card).
+3. Channel 0: Modem mode, 1200 baud, on that audio device.
+4. Push-to-talk: serial **RTS** on `/dev/digirig-ptt`.
+5. Messages TX channel and beacons as above, on channel 0.
+
+### Winlink through Graywolf (experimental)
+
+For the "Winlink via Graywolf" modes, also turn on the **AGW Interface**: enabled, listen
+`127.0.0.1:8000`, callsigns: your callsign. On the Digirig, set channel 0's mode to
+**APRS + Packet**.
+
+### If it doesn't connect
+
+- TH-D75 over Bluetooth: `journalctl --user -u radio-d75bridge -f` should show
+  "client connected" when Graywolf dials in. If the relay can't reach the radio, something
+  else has its Bluetooth link: run `radio stop` and start the mode again.
+- Graywolf's own log: `journalctl --user -u radio-graywolf@<radio> -f`
+  (`d75bt`, `d75` or `digirig`).
 
 ## TH-D75: automatic tuning
 
@@ -135,8 +188,7 @@ The menu controls the TH-D75 over the same USB or Bluetooth link (`bin/d75`):
 - **Radio status** and **Put the radio back** are in the TH-D75 menu, or:
   `radio d75bt d75status`, `radio d75bt d75restore` (or `d75usb`).
 - **Graywolf over Bluetooth:** Graywolf can't open Bluetooth on Linux, so the menu runs a
-  small relay (`radio-d75bridge`) on `127.0.0.1:8002`. In Graywolf add a *TCP Client* KISS
-  interface to that address in TNC mode (the menu shows this checklist the first time).
+  small relay (`radio-d75bridge`) on `127.0.0.1:8002`. See [Graywolf setup](#graywolf-setup).
 - **9600 baud:** also set the radio's own KISS data speed to 9600.
 
 `bin/d75` also works on its own, e.g. `d75 --bt AA:BB:CC:DD:EE:FF status` or
