@@ -126,7 +126,8 @@ The menu controls the TH-D75 over the same USB or Bluetooth link (`bin/d75`):
 
 - **Winlink modes** list the packet gateways nearest you (from `pat rmslist`, so Pat needs
   your grid square) at the speed you picked. Choose one and the radio's band A is set to
-  VFO, FM, simplex, no tones, on that frequency, with the TNC in KISS mode. The closing
+  VFO, FM, simplex, no tones, on that frequency, at high power (`D75_POWER`), with the
+  TNC in KISS mode. The closing
   message tells you which callsign to connect to in Pat.
 - **APRS (Graywolf)** tunes band A to `APRS_FREQ` (144.390 by default).
 - **Stopping** (`radio stop`, or switching modes) takes the TNC out of KISS and puts band A

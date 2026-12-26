@@ -414,7 +414,9 @@ pick_gateway() {   # pick_gateway <baud> — sets GW_CALL and GW_FREQ (empty = l
 d75_prepare() {   # d75_prepare [MHZ] — tune band A (if MHZ given) and turn on KISS
   local out
   if [[ -n "${1:-}" ]]; then
-    out=$(d75 tune "$1" --kiss 2>&1) || die "Couldn't tune the TH-D75:
+    local power=()
+    [[ -n "${D75_POWER-high}" ]] && power=(--power "${D75_POWER-high}")
+    out=$(d75 tune "$1" "${power[@]}" --kiss 2>&1) || die "Couldn't tune the TH-D75:
 
 $out"
   else

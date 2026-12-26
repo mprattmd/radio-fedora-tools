@@ -23,7 +23,10 @@ DIGIRIG_TX_LEVEL="38%"
 # USB: "auto" finds the radio under /dev/serial/by-id, else /dev/ttyACM0.
 D75_SERIAL="auto"
 # The menu tunes band A to the gateway (or APRS) and turns KISS on for you.
-# When a D75 mode stops, put band A back the way it was (yes/no).
+# Transmit power set when the menu tunes the radio: high (5 W), medium (2 W),
+# low (0.5 W), el (50 mW), or "" to leave it alone.
+D75_POWER="high"
+# When a D75 mode stops, put band A back the way it was, power too (yes/no).
 D75_RESTORE="yes"
 # Bluetooth address (AA:BB:CC:DD:EE:FF). Leave empty and the menu will
 # offer your paired devices the first time you pick "TH-D75 (Bluetooth)".

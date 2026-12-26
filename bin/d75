@@ -2,9 +2,10 @@
 """d75 — control a Kenwood TH-D75 over Bluetooth or USB (used by the radio menu).
 
   d75 (--bt ADDR | --serial DEV) status          show frequency, mode, TNC, battery
-  d75 (--bt ADDR | --serial DEV) tune MHZ [--kiss]
+  d75 (--bt ADDR | --serial DEV) tune MHZ [--power high|medium|low|el] [--kiss]
                                                  band A to VFO, FM, simplex, no tones,
-                                                 on MHZ; --kiss then turns the TNC to KISS
+                                                 on MHZ, at that power; --kiss then turns
+                                                 the TNC to KISS
   d75 (--bt ADDR | --serial DEV) kiss            turn the TNC to KISS on band A
   d75 (--bt ADDR | --serial DEV) restore         leave KISS and put band A back the way
                                                  it was before the first "tune"
@@ -31,6 +32,8 @@ STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "
 MODES = {0: "FM", 1: "DV (D-STAR)", 2: "AM", 3: "LSB", 4: "USB", 5: "CW", 6: "NFM", 7: "DR (D-STAR repeater)", 8: "WFM", 9: "CW-R"}
 TUNING = {0: "VFO", 1: "memory", 2: "call channel", 3: "DR"}
 TNC = {0: "off", 1: "APRS", 2: "KISS"}
+POWER = {"high": 0, "medium": 1, "low": 2, "el": 3}     # PC values (Hamlib thd74.c)
+POWER_NAMES = {0: "high (5 W)", 1: "medium (2 W)", 2: "low (0.5 W)", 3: "extra low (50 mW)"}
 BATTERY = {0: "empty", 1: "1/3", 2: "2/3", 3: "full", 4: "charging"}
 # FO fields (Hamlib thd7x_fo_record order)
 FO_MODE, FO_TONE, FO_CTCSS, FO_DCS, FO_CROSS, FO_REVERSE, FO_SHIFT = 5, 8, 9, 10, 11, 12, 13
@@ -150,6 +153,7 @@ def do_status(link):
     print(f"Radio:     Kenwood TH-D75, firmware {link.cmd('FV').split(' ', 1)[1]}")
     print(f"Band A:    {int(fo[1]) / 1e6:.4f} MHz  {MODES.get(int(fo[FO_MODE]), fo[FO_MODE])}, "
           f"{TUNING.get(int(value(link.cmd('VM 0'))), '?')} mode")
+    print(f"Power:     {POWER_NAMES.get(int(value(link.cmd('PC 0'))), '?')} on band A")
     print(f"TNC:       {TNC.get(int(tn[0]), tn[0])}" + (f" on band {'AB'[int(tn[1])]}" if tn[0] != "0" else ""))
     print(f"Battery:   {BATTERY.get(int(value(link.cmd('BL'), 0)), '?')}")
 
@@ -162,11 +166,12 @@ def save_state(link):
     link.cmd("VM 0,0")
     saved["vfo_fq"] = value(link.cmd("FQ 0"))
     saved["vfo_md"] = value(link.cmd("MD 0"))
+    saved["vfo_pc"] = value(link.cmd("PC 0"))
     STATE.parent.mkdir(parents=True, exist_ok=True)
     STATE.write_text(json.dumps(saved))
 
 
-def do_tune(link, mhz, kiss):
+def do_tune(link, mhz, kiss, power=None):
     hz = round(float(mhz) * 1e6)
     if not 136e6 <= hz <= 524e6:
         raise RadioError(f"{mhz} MHz is outside band A (144, 220 and 430 MHz bands).")
@@ -193,7 +198,15 @@ def do_tune(link, mhz, kiss):
         if any(fo[i] != "0" for i in clean):
             print("Warning: couldn't clear the repeater shift/tone on band A; check it on the radio.",
                   file=sys.stderr)
-    print(f"TH-D75 band A: {hz / 1e6:.4f} MHz FM, simplex")
+    if power:
+        want = POWER[power]
+        if int(value(link.cmd("PC 0"))) != want:
+            link.cmd(f"PC 0,{want}")
+        got = int(value(link.cmd("PC 0")))
+        if got != want:
+            raise RadioError(f"The radio didn't take power {power} (it's on {POWER_NAMES.get(got, got)}).")
+    pc = POWER_NAMES.get(int(value(link.cmd("PC 0"))), "?")
+    print(f"TH-D75 band A: {hz / 1e6:.4f} MHz FM, simplex, power {pc}")
     if kiss:
         do_kiss(link, quiet=False)
 
@@ -214,6 +227,8 @@ def do_restore(link):
     link.cmd("VM 0,0")
     link.cmd(f"MD 0,{saved['vfo_md']}")
     link.cmd(f"FQ 0,{saved['vfo_fq']}")
+    if "vfo_pc" in saved:
+        link.cmd(f"PC 0,{saved['vfo_pc']}")
     link.cmd(f"VM 0,{saved['vm']}")
     link.cmd(f"BC {saved['bc']}")
     STATE.unlink()
@@ -267,6 +282,7 @@ def main():
     sub.add_parser("status")
     t = sub.add_parser("tune")
     t.add_argument("mhz")
+    t.add_argument("--power", choices=sorted(POWER))
     t.add_argument("--kiss", action="store_true")
     sub.add_parser("kiss")
     sub.add_parser("restore")
@@ -285,7 +301,7 @@ def main():
             if a.cmd == "status":
                 do_status(link)
             elif a.cmd == "tune":
-                do_tune(link, a.mhz, a.kiss)
+                do_tune(link, a.mhz, a.kiss, a.power)
             elif a.cmd == "kiss":
                 link.leave_kiss()
                 if link.cmd("TN").split(" ", 1)[1].split(",")[0] != "2":
