@@ -148,7 +148,7 @@ wait_port() {   # wait_port <port> <seconds>
 port_owner() { ss -Hltnp "sport = :$1" 2>/dev/null | grep -oE 'users:\(\("[^"]+"' | cut -d'"' -f2 | head -1; }
 
 bridge_units() {
-  systemctl --user list-units --plain --no-legend --state=active \
+  systemctl --user list-units --plain --no-legend --state=active,activating,deactivating,failed \
     'radio-direwolf@*' 'radio-tncd@*' 'radio-graywolf@*' 'radio-d75bridge.service' 'radio-xara.service' 2>/dev/null | awk '{print $1}'
 }
 
@@ -159,6 +159,7 @@ stop_all() {   # stop_all [keep-htc]
   for u in $(bridge_units); do
     [[ "$u" == *d75* ]] && d75_was_on=1
     systemctl --user stop "$u"
+    systemctl --user reset-failed "$u" 2>/dev/null
   done
   # Leave the D75 the way we found it (out of KISS, band A back to its old setup).
   if (( d75_was_on )) && [[ "${D75_RESTORE:-yes}" == yes && -f "$D75_LINK_FILE" ]]; then
