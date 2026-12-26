@@ -16,7 +16,7 @@ PAT_CONF="$HOME/.config/pat/config.json"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-TOTAL=10
+TOTAL=11
 N=0
 step() { N=$((N + 1)); printf '\n\033[1m==> [%d/%d] %s\033[0m\n' "$N" "$TOTAL" "$*"; }
 note() { printf '    %s\n' "$@"; }
@@ -78,6 +78,21 @@ while (( ${#CHOSEN[@]} == 0 )); do
   done
 done
 has() { [[ " ${CHOSEN[*]} " == *" $1 "* ]]; }
+
+# Xara: optional VARA FM modem for the Digirig, built from source.
+XARA_REPO="https://github.com/9M2PJU/xara"
+XARA_REV="549bf6a5463820afeb554c5b20ec712496335df4"       # the reviewed snapshot (Xara 0.1.0); upstream development has stopped
+WANT_XARA=0
+if has digirig; then
+  if [[ -x "$HOME/.local/bin/xara" ]]; then
+    WANT_XARA=1
+  else
+    note "" "Optional: Xara, a VARA FM modem for the Digirig (Winlink over VARA FM in Pat)." \
+         "It's built from source (adds Rust, ~5 minutes), and is no longer developed upstream."
+    ask "    Install Xara too? [y/N] " a
+    [[ "$a" =~ ^[Yy] ]] && WANT_XARA=1
+  fi
+fi
 
 # ---------------------------------------------------------------------------
 step "Fedora packages: Dire Wolf, dialog (menus), Bluetooth tools, sound tools"
@@ -147,6 +162,17 @@ install -m 0755 "$WORK/pat_${ver}_linux_amd64/pat" "$PAT"
 "$PAT" version
 
 # ---------------------------------------------------------------------------
+step "Xara (VARA FM modem for the Digirig, optional)"
+if (( WANT_XARA )); then
+  sudo dnf install -y cargo rust gcc alsa-lib-devel pulseaudio-libs-devel
+  # Installs xara and xara-monitor into ~/.local/bin; skipped quickly if already this version.
+  cargo install --locked --git "$XARA_REPO" --rev "$XARA_REV" --root "$HOME/.local" xara
+  "$HOME/.local/bin/xara" --version || true
+else
+  note "Skipped (only for the Digirig; re-run the installer to add it)."
+fi
+
+# ---------------------------------------------------------------------------
 step "Serial ports and the Digirig's device names"
 sudo usermod -aG dialout "$USER"
 sudo install -m 0644 "$HERE/udev/70-radio-digirig.rules" /etc/udev/rules.d/70-radio-digirig.rules
@@ -205,6 +231,7 @@ check_cmd dialog      "dialog"       "sudo dnf install dialog"
 check_cmd graywolf    "Graywolf"     "re-run ./install.sh"
 check_cmd htcommander "HTCommander"  "re-run ./install.sh"
 check_cmd "$PAT"      "Pat"          "re-run ./install.sh"
+(( WANT_XARA )) && check_cmd "$HOME/.local/bin/xara" "Xara" "re-run ./install.sh"
 if command -v tncd >/dev/null 2>&1; then
   ok "tncd"
 elif has d75 || has rfoundry; then
@@ -225,7 +252,8 @@ if has digirig; then cat <<'EOF'
   Digirig Mobile
     • Plug the Digirig into the laptop (unplug and replug if it already was),
       and its cable into the radio.
-    • Menu: Digirig Mobile → Winlink email, 1200 baud.
+    • Menu: Digirig Mobile → Winlink email, 1200 baud
+      (or Winlink over VARA FM, if you installed Xara).
     • If gateways never answer, raise DIGIRIG_TX_LEVEL in radio.conf;
       if Dire Wolf's received "audio level" isn't near 50, adjust DIGIRIG_RX_LEVEL.
 EOF

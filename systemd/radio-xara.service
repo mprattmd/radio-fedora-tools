@@ -1,0 +1,12 @@
+[Unit]
+Description=Radio Station: Xara VARA FM modem (Digirig)
+# Started and stopped by the radio menu — not enabled at login.
+
+[Service]
+ExecStartPre=-%h/.local/bin/radio levels
+ExecStartPre=/usr/bin/mkdir -p %h/.local/state/radio/xara
+ExecStart=%h/.local/bin/xara --config %h/.local/state/radio/xara-digirig.conf --state-dir %h/.local/state/radio/xara
+Restart=on-failure
+RestartSec=5
+SuccessExitStatus=130
+RestartPreventExitStatus=2

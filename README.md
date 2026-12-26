@@ -4,7 +4,7 @@ One menu for VHF/UHF Winlink email, APRS and packet on Fedora, for:
 
 | Radio | Bridge on the laptop | Modes |
 |---|---|---|
-| Digirig Mobile + any FM radio | Dire Wolf, or Graywolf | Winlink 1200/9600, APRS + packet terminal, Winlink via Graywolf (experimental) |
+| Digirig Mobile + any FM radio | Dire Wolf, Graywolf, or Xara | Winlink 1200/9600, Winlink over VARA FM (Xara, optional), APRS + packet terminal, Winlink via Graywolf (experimental) |
 | BTECH UV-Pro | HTCommander | HTCommander with its own Winlink, or Winlink in Pat through HTCommander |
 | Kenwood TH-D75 (USB or Bluetooth) | tncd, or Graywolf | Winlink 1200/9600, APRS + packet terminal, Winlink via Graywolf (experimental); the menu tunes the radio for you |
 | RadioFoundry radio (USB, KISS packet mode) | tncd | Winlink |
@@ -39,6 +39,7 @@ updates the downloaded programs to their latest releases. It installs:
 | Graywolf | GitHub latest release (checksum-verified) | APRS station, packet terminal |
 | HTCommander | GitHub latest release | UV-Pro control and bridge |
 | Pat | GitHub latest release, into `~/.local/bin` | Winlink mail |
+| Xara (optional, Digirig only) | built from source with Rust, into `~/.local/bin` | VARA FM modem for Pat |
 
 It also adds you to the `dialout` group (serial ports), installs the Digirig udev
 rule, the user services, the `radio` command and the app-menu entry.
@@ -103,9 +104,9 @@ window; the page opens one for you.
 - `bin/radio` — the menu (terminal)
 - `bin/radio-touch`, `touch/index.html` — the touchscreen page (service: `radio-touch`)
 - `bin/d75` — TH-D75 control: tune, KISS on/off, restore, status, Bluetooth KISS relay
-- `templates/` — Dire Wolf and tncd configs (filled in from radio.conf when a mode starts;
+- `templates/` — Dire Wolf, tncd and Xara configs (filled in from radio.conf when a mode starts;
   the generated copies go in `~/.local/state/radio/`)
-- `systemd/` — user services: `radio-direwolf@`, `radio-tncd@`, `radio-graywolf@`, `radio-d75bridge`, `pat`
+- `systemd/` — user services: `radio-direwolf@`, `radio-tncd@`, `radio-graywolf@`, `radio-d75bridge`, `radio-xara`, `pat`
 - `udev/` — gives the Digirig stable names: `/dev/digirig-ptt` and sound card `DIGIRIG`
 - Graywolf keeps one saved setup per radio in `~/.local/share/radio/graywolf-<radio>/`
 
@@ -173,6 +174,24 @@ For the "Winlink via Graywolf" modes, also turn on the **AGW Interface**: enable
 - Graywolf's own log: `journalctl --user -u radio-graywolf@<radio> -f`
   (`d75bt`, `d75` or `digirig`).
 
+## Xara: Winlink over VARA FM (Digirig)
+
+[Xara](https://github.com/9M2PJU/xara) is an open-source modem that speaks the VARA protocol,
+so Pat can use VARA FM gateways through the Digirig without Windows. It's optional: the
+installer offers it when you pick the Digirig, then builds it with Rust (a few minutes).
+
+- **Menu:** Digirig Mobile → Winlink email over VARA FM. The menu starts Xara, points Pat at
+  it, and lists the nearest VARA FM gateways. Tune the radio to one, then in Pat:
+  Connect → VARA FM → the gateway's callsign.
+- **Settings** in `radio.conf`: `XARA_FM` (`narrow` for mic/speaker jacks, `wide` only with
+  a flat-audio data port) and `XARA_DRIVE_DB` (transmit drive). The Digirig levels apply too.
+- **Web page:** http://127.0.0.1:8083 (the link with its access token is in
+  `journalctl --user -u radio-xara`).
+- **Status:** the original author stopped developing Xara in November 2026 and removed it
+  from their repository. The installer builds a fixed, reviewed snapshot (0.1.0) from the
+  9M2PJU copy. It was tested against VARA FM 4.4, but won't get fixes. It runs in the free-speed mode
+  only; the `registered` build option isn't used.
+
 ## TH-D75: automatic tuning
 
 The menu controls the TH-D75 over the same USB or Bluetooth link (`bin/d75`):
@@ -202,6 +221,8 @@ The menu controls the TH-D75 over the same USB or Bluetooth link (`bin/d75`):
 | 8001 | Dire Wolf KISS (when Dire Wolf is the bridge) |
 | 8002 | TH-D75 Bluetooth KISS relay (Graywolf over Bluetooth) |
 | 8080 | Graywolf web page |
+| 8083 | Xara web page |
+| 8300, 8301 | Xara VARA command and data ports — Pat's VARA FM connects here |
 | 8081 | Pat web page |
 | 8082 | Radio Station touch page |
 

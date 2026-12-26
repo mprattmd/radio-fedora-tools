@@ -19,6 +19,12 @@ DIGIRIG_PTT="/dev/digirig-ptt"
 DIGIRIG_RX_LEVEL="35%"
 DIGIRIG_TX_LEVEL="38%"
 
+# Xara (VARA FM on the Digirig, optional — see the README)
+#   XARA_FM: narrow for radios on mic/speaker jacks; wide only with a flat-audio data port.
+#   XARA_DRIVE_DB: Xara's transmit drive, 0 or below (lower = quieter); DIGIRIG_TX_LEVEL also applies.
+XARA_FM="narrow"
+XARA_DRIVE_DB="-5"
+
 # --- Kenwood TH-D75 --------------------------------------------------------
 # USB: "auto" finds the radio under /dev/serial/by-id, else /dev/ttyACM0.
 D75_SERIAL="auto"

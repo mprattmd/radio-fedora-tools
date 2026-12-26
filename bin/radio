@@ -30,6 +30,9 @@ AGW_PORT=8000
 PAT_PORT=8081
 GW_PORT=8080
 PAT_BIN="$HOME/.local/bin/pat"
+XARA_BIN="$HOME/.local/bin/xara"
+VARA_PORT=8300
+XARA_UI_PORT=8083
 PAT_CONF="$HOME/.config/pat/config.json"
 D75_BIN="$RADIO_HOME/bin/d75"
 D75_LINK_FILE="$STATE/d75-link"        # how to reach the D75 for "restore" (--bt ADDR / --serial DEV)
@@ -66,6 +69,7 @@ winlink|Winlink email, 1200 baud (Pat + Dire Wolf)
 winlink9600|Winlink email, 9600 baud (Pat + Dire Wolf, data-port radios)
 graywolf|APRS station + packet terminal (Graywolf)
 winlink-gw|Winlink via Graywolf (experimental)
+varafm|Winlink email over VARA FM (Pat + Xara)
 EOF
     ;;
     uvpro) cat <<'EOF'
@@ -145,7 +149,7 @@ port_owner() { ss -Hltnp "sport = :$1" 2>/dev/null | grep -oE 'users:\(\("[^"]+"
 
 bridge_units() {
   systemctl --user list-units --plain --no-legend --state=active \
-    'radio-direwolf@*' 'radio-tncd@*' 'radio-graywolf@*' 'radio-d75bridge.service' 2>/dev/null | awk '{print $1}'
+    'radio-direwolf@*' 'radio-tncd@*' 'radio-graywolf@*' 'radio-d75bridge.service' 'radio-xara.service' 2>/dev/null | awk '{print $1}'
 }
 
 htc_running() { pgrep -x htcommander >/dev/null 2>&1; }
@@ -211,8 +215,10 @@ render() {   # render <template> <output>
       -e "s|{{DIGIRIG_AUDIO}}|$(sed_esc "$DIGIRIG_AUDIO")|g" \
       -e "s|{{DIGIRIG_PTT}}|$(sed_esc "$DIGIRIG_PTT")|g" \
       -e "s|{{D75_SERIAL}}|$(sed_esc "${D75_DEV:-}")|g" \
-      -e "s|{{D75_BAUD}}|$(sed_esc "$D75_BAUD")|g" \
-      -e "s|{{D75_BT_ADDR}}|$(sed_esc "$D75_BT_ADDR")|g" \
+      -e "s|{{D75_BAUD}}|$(sed_esc "${D75_BAUD:-1200}")|g" \
+      -e "s|{{D75_BT_ADDR}}|$(sed_esc "${D75_BT_ADDR:-}")|g" \
+      -e "s|{{XARA_FM}}|$(sed_esc "${XARA_FM:-narrow}")|g" \
+      -e "s|{{XARA_DRIVE_DB}}|$(sed_esc "${XARA_DRIVE_DB:--5}")|g" \
       -e "s|{{RF_SERIAL}}|$(sed_esc "${RF_DEV:-}")|g" \
       "$TEMPLATES/$1" > "$STATE/$2"
 }
@@ -526,6 +532,41 @@ Connect → AX.25 → gateway callsign (find one: pat rmslist -m packet -s)
 Watch the modem:  journalctl --user -u radio-direwolf@digirig-$baud -f"
       ;;
 
+    digirig:varafm)
+      [[ -x "$XARA_BIN" ]] || die "Xara isn't installed yet.
+
+Run the installer and answer yes to Xara:  $RADIO_HOME/install.sh"
+      check_pat; check_digirig
+      stop_all
+      port_open "$VARA_PORT" && die "Port $VARA_PORT (VARA) is already in use by: $(port_owner $VARA_PORT)
+
+Close that program and try again."
+      render "xara-digirig.conf" "xara-digirig.conf"
+      start_unit radio-xara.service "Xara"
+      wait_port "$VARA_PORT" 20 || die "Xara is running but port $VARA_PORT never opened.
+
+journalctl --user -u radio-xara -n 30"
+      restart_pat
+      open_url "$PAT_URL"
+      local ui gws
+      ui=$(journalctl --user -u radio-xara --since "-2min" -o cat --no-pager 2>/dev/null \
+             | grep -oE 'http://[^ ]+\?token=[^ ]+|http://127\.0\.0\.1:[0-9]+/' | tail -1)
+      gws=$(timeout 30 "$PAT_BIN" rmslist -m varafm -s 2>/dev/null | awk '
+              $5 == "VARA" && $6 == "FM" { f = ($7 == "WIDE") ? $8 : $7; w = ($7 == "WIDE") ? " (wide)" : "";
+                                           sub(/\.[0-9]+$/, "", f); printf "  %-10s %s MHz  %s km%s\n", $1, f, $3, w }' | head -4)
+      msg="Xara (VARA FM, ${XARA_FM:-narrow}) is running on the Digirig.
+Pat is ready: $PAT_URL
+
+Tune the radio to the gateway's frequency, then in Pat:
+Connect → VARA FM → gateway callsign.
+
+Nearest VARA FM gateways:
+${gws:-  (no list right now; try: pat rmslist -m varafm -s)}
+
+Xara's web page: ${ui:-http://127.0.0.1:$XARA_UI_PORT/ (the token link is in: journalctl --user -u radio-xara)}
+Watch the modem:  journalctl --user -u radio-xara -f"
+      ;;
+
     d75usb:winlink|d75bt:winlink|d75usb:winlink9600|d75bt:winlink9600)
       need tncd "tncd"; check_pat
       local prof=d75-bt link=bt
@@ -744,6 +785,9 @@ status_text() {
     printf 'Graywolf:     not running\n'
   fi
   printf 'HTCommander:  %s\n' "$(htc_running && echo running || echo 'not running')"
+  if systemctl --user is-active --quiet radio-xara.service; then
+    printf 'Xara:         running  (VARA on port %s)\n' "$VARA_PORT"
+  fi
 }
 
 state_text() {   # machine-readable status for the touch menu
