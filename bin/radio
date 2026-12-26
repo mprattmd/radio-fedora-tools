@@ -548,9 +548,7 @@ Close that program and try again."
 journalctl --user -u radio-xara -n 30"
       restart_pat
       open_url "$PAT_URL"
-      local ui gws
-      ui=$(journalctl --user -u radio-xara --since "-2min" -o cat --no-pager 2>/dev/null \
-             | grep -oE 'http://[^ ]+\?token=[^ ]+|http://127\.0\.0\.1:[0-9]+/' | tail -1)
+      local gws
       gws=$(timeout 30 "$PAT_BIN" rmslist -m varafm -s 2>/dev/null | awk '
               $5 == "VARA" && $6 == "FM" { f = ($7 == "WIDE") ? $8 : $7; w = ($7 == "WIDE") ? " (wide)" : "";
                                            sub(/\.[0-9]+$/, "", f); printf "  %-10s %s MHz  %s km%s\n", $1, f, $3, w }' | head -4)
@@ -563,7 +561,7 @@ Connect → VARA FM → gateway callsign.
 Nearest VARA FM gateways:
 ${gws:-  (no list right now; try: pat rmslist -m varafm -s)}
 
-Xara's web page: ${ui:-http://127.0.0.1:$XARA_UI_PORT/ (the token link is in: journalctl --user -u radio-xara)}
+Xara's web page: http://127.0.0.1:$XARA_UI_PORT/
 Watch the modem:  journalctl --user -u radio-xara -f"
       ;;
 

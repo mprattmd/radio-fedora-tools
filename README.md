@@ -185,8 +185,7 @@ installer offers it when you pick the Digirig, then builds it with Rust (a few m
   Connect → VARA FM → the gateway's callsign.
 - **Settings** in `radio.conf`: `XARA_FM` (`narrow` for mic/speaker jacks, `wide` only with
   a flat-audio data port) and `XARA_DRIVE_DB` (transmit drive). The Digirig levels apply too.
-- **Web page:** http://127.0.0.1:8083 (the link with its access token is in
-  `journalctl --user -u radio-xara`).
+- **Web page:** http://127.0.0.1:8083 (status and settings; it can't key the radio).
 - **Status:** the original author stopped developing Xara in November 2026 and removed it
   from their repository. The installer builds a fixed, reviewed snapshot (0.1.0) from the
   9M2PJU copy. It was tested against VARA FM 4.4, but won't get fixes. It runs in the free-speed mode
