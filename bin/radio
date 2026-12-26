@@ -440,22 +440,30 @@ graywolf_checklist() {   # graywolf_checklist <profile> <winlink?>
   • Audio device: DIGIRIG (the Digirig's USB sound card)
   • Channel 0: Modem mode, 1200 baud
   • Push-to-talk: serial RTS on $DIGIRIG_PTT"
-  elif [[ "$p" == "d75bt" ]]; then
-    text="In Graywolf ($GRAYWOLF_URL), one time:
-  • Station callsign: $CALLSIGN
-  • KISS interfaces → add a TCP Client interface
-      host 127.0.0.1, port $D75_KISS_PORT, Mode: TNC (not Modem)
-    (the menu relays that port to the TH-D75 over Bluetooth)"
   else
+    local iface
+    if [[ "$p" == "d75bt" ]]; then
+      iface="Type: TCP Client (not TCP), host 127.0.0.1, port $D75_KISS_PORT
+      (the menu relays that port to the TH-D75 over Bluetooth)"
+    else
+      iface="Type: Serial, device ${D75_DEV:-/dev/ttyACM0}"
+    fi
     text="In Graywolf ($GRAYWOLF_URL), one time:
-  • Station callsign: $CALLSIGN
-  • KISS interfaces → add a Serial interface
-      device: ${D75_DEV:-/dev/ttyACM0}, Mode: TNC (not Modem)"
+  1. Settings → Station Callsign: $CALLSIGN-7 (or the SSID you like)
+  2. Radio → Channels → Add Channel: type KISS-TNC only,
+     name TH-D75, channel number 1
+  3. Interfaces → KISS TNC → Add Interface:
+      $iface
+      Channel: TH-D75 (1), Mode: TNC (not Modem),
+      Transmit from digipeater / beacon / iGate: checked
+     It should show Connected, and the channel ● Live.
+  4. Messages: TX channel 1
+  5. Optional: APRS → Beacons → position beacon on channel 1"
   fi
   text+="
 
 For Winlink through Graywolf, also:
-  • Channels → channel 0 mode: APRS + Packet
+  • Digirig: Channels → channel 0 mode: APRS + Packet
   • AGW Interface: enabled, listen 127.0.0.1:8000,
     callsigns: $CALLSIGN"
   printf '%s' "$text"
