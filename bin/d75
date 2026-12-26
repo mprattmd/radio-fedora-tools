@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""d75 — control a Kenwood TH-D75 over Bluetooth or USB (used by the radio menu).
+
+  d75 (--bt ADDR | --serial DEV) status          show frequency, mode, TNC, battery
+  d75 (--bt ADDR | --serial DEV) tune MHZ [--kiss]
+                                                 band A to VFO, FM, simplex, no tones,
+                                                 on MHZ; --kiss then turns the TNC to KISS
+  d75 (--bt ADDR | --serial DEV) kiss            turn the TNC to KISS on band A
+  d75 (--bt ADDR | --serial DEV) restore         leave KISS and put band A back the way
+                                                 it was before the first "tune"
+  d75 --bt ADDR bridge PORT                      KISS over TCP on 127.0.0.1:PORT <-> the
+                                                 radio's Bluetooth serial port (for Graywolf)
+
+Commands are from the radio's PC command set (as used by Hamlib's TH-D74/D75 driver
+and the kenwood_thd75 crate). Tested on a TH-D75A, firmware 1.03.
+"""
+import argparse
+import json
+import os
+import select
+import socket
+import sys
+import termios
+import time
+from pathlib import Path
+
+BT_CHANNEL = 2            # RFCOMM channel of the TH-D75's serial port (1 is the headset)
+KISS_EXIT = b"\xc0\xff\xc0"
+STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "radio" / "d75-saved.json"
+
+MODES = {0: "FM", 1: "DV (D-STAR)", 2: "AM", 3: "LSB", 4: "USB", 5: "CW", 6: "NFM", 7: "DR (D-STAR repeater)", 8: "WFM", 9: "CW-R"}
+TUNING = {0: "VFO", 1: "memory", 2: "call channel", 3: "DR"}
+TNC = {0: "off", 1: "APRS", 2: "KISS"}
+BATTERY = {0: "empty", 1: "1/3", 2: "2/3", 3: "full", 4: "charging"}
+# FO fields (Hamlib thd7x_fo_record order)
+FO_MODE, FO_TONE, FO_CTCSS, FO_DCS, FO_CROSS, FO_REVERSE, FO_SHIFT = 5, 8, 9, 10, 11, 12, 13
+
+
+class RadioError(Exception):
+    pass
+
+
+class Link:
+    """A line-oriented connection to the radio's command port."""
+
+    def __init__(self, bt=None, serial=None):
+        self.sock = self.fd = None
+        if bt:
+            self.sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
+            self.sock.settimeout(15)
+            try:
+                self.sock.connect((bt, BT_CHANNEL))
+            except OSError as e:
+                raise RadioError(f"Can't reach the TH-D75 over Bluetooth ({bt}): {e.strerror or e}.\n"
+                                 "Is the radio on, with Bluetooth on, and not connected to another program?")
+            self.sock.setblocking(False)
+        else:
+            try:
+                self.fd = os.open(serial, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+            except OSError as e:
+                raise RadioError(f"Can't open {serial}: {e.strerror}")
+            attrs = termios.tcgetattr(self.fd)
+            attrs[0] = 0                                             # iflag: raw
+            attrs[1] = 0                                             # oflag: raw
+            attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL  # cflag: 8N1
+            attrs[3] = 0                                             # lflag: raw
+            attrs[4] = attrs[5] = termios.B9600
+            termios.tcsetattr(self.fd, termios.TCSANOW, attrs)
+        self.last = 0.0
+
+    def fileno(self):
+        return self.sock.fileno() if self.sock else self.fd
+
+    def write(self, data):
+        if self.sock:
+            self.sock.sendall(data)
+        else:
+            os.write(self.fd, data)
+
+    def read(self, timeout):
+        r, _, _ = select.select([self.fileno()], [], [], timeout)
+        if not r:
+            return b""
+        try:
+            data = self.sock.recv(4096) if self.sock else os.read(self.fd, 4096)
+        except BlockingIOError:
+            return b""
+        if not data:
+            raise RadioError("The radio closed the connection.")
+        return data
+
+    def drain(self, wait=0.5):
+        end = time.time() + wait
+        while time.time() < end:
+            self.read(max(0.0, end - time.time()))
+
+    def cmd(self, text, timeout=3.0):
+        """Send one command, return its reply line (without CR)."""
+        gap = time.time() - self.last
+        if gap < 0.02:
+            time.sleep(0.02 - gap)
+        self.write(text.encode() + b"\r")
+        buf, end = b"", time.time() + timeout
+        while b"\r" not in buf:
+            left = end - time.time()
+            if left <= 0:
+                raise RadioError(f"No answer from the radio to '{text}'. Is its TNC in KISS mode?")
+            buf += self.read(left)
+        self.last = time.time()
+        reply = buf.split(b"\r")[0].decode(errors="replace").strip()
+        if reply in ("?", "N"):
+            why = "rejected it" if reply == "?" else "says it isn't available right now"
+            raise RadioError(f"The radio {why}: '{text}'")
+        return reply
+
+    def leave_kiss(self):
+        """Get the radio answering commands again, whatever state it's in."""
+        self.write(KISS_EXIT)
+        time.sleep(0.3)
+        self.write(b"\r")
+        self.drain(0.6)
+
+    def close(self):
+        if self.sock:
+            self.sock.close()
+        elif self.fd is not None:
+            os.close(self.fd)
+
+
+def value(reply, n=1):
+    """'FQ 0,0145050000' -> field n of the comma list after the command name."""
+    return reply.split(" ", 1)[1].split(",")[n]
+
+
+def fo_fields(link):
+    return link.cmd("FO 0").split(" ", 1)[1].split(",")
+
+
+def check_model(link):
+    ident = link.cmd("ID")
+    if "TH-D75" not in ident and "TH-D74" not in ident:
+        raise RadioError(f"This isn't a TH-D75 (it says '{ident}').")
+
+
+def do_status(link):
+    link.leave_kiss()
+    check_model(link)
+    fo = fo_fields(link)
+    tn = link.cmd("TN").split(" ", 1)[1].split(",")
+    print(f"Radio:     Kenwood TH-D75, firmware {link.cmd('FV').split(' ', 1)[1]}")
+    print(f"Band A:    {int(fo[1]) / 1e6:.4f} MHz  {MODES.get(int(fo[FO_MODE]), fo[FO_MODE])}, "
+          f"{TUNING.get(int(value(link.cmd('VM 0'))), '?')} mode")
+    print(f"TNC:       {TNC.get(int(tn[0]), tn[0])}" + (f" on band {'AB'[int(tn[1])]}" if tn[0] != "0" else ""))
+    print(f"Battery:   {BATTERY.get(int(value(link.cmd('BL'), 0)), '?')}")
+
+
+def save_state(link):
+    """Remember band A's setup the first time we change it (so restore goes back to it)."""
+    if STATE.exists():
+        return
+    saved = {"bc": value(link.cmd("BC"), 0), "vm": value(link.cmd("VM 0"))}
+    link.cmd("VM 0,0")
+    saved["vfo_fq"] = value(link.cmd("FQ 0"))
+    saved["vfo_md"] = value(link.cmd("MD 0"))
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps(saved))
+
+
+def do_tune(link, mhz, kiss):
+    hz = round(float(mhz) * 1e6)
+    if not 136e6 <= hz <= 524e6:
+        raise RadioError(f"{mhz} MHz is outside band A (144, 220 and 430 MHz bands).")
+    link.leave_kiss()
+    check_model(link)
+    if link.cmd("TN").split(" ", 1)[1].split(",")[0] != "0":
+        link.cmd("TN 0,0")
+    save_state(link)
+    link.cmd("BC 0")         # band A must be the active band to tune it
+    link.cmd("VM 0,0")       # VFO mode
+    if value(link.cmd("MD 0")) != "0":
+        link.cmd("MD 0,0")   # FM
+    link.cmd(f"FQ 0,{hz:010d}")
+    fo = fo_fields(link)
+    if int(fo[1]) != hz:
+        raise RadioError(f"The radio didn't take {mhz} MHz (it's on {int(fo[1]) / 1e6:.4f}).")
+    # Packet needs simplex with no tones; clear any left on the VFO.
+    clean = (FO_TONE, FO_CTCSS, FO_DCS, FO_CROSS, FO_REVERSE, FO_SHIFT)
+    if any(fo[i] != "0" for i in clean):
+        for i in clean:
+            fo[i] = "0"
+        link.cmd("FO " + ",".join(fo))
+        fo = fo_fields(link)
+        if any(fo[i] != "0" for i in clean):
+            print("Warning: couldn't clear the repeater shift/tone on band A; check it on the radio.",
+                  file=sys.stderr)
+    print(f"TH-D75 band A: {hz / 1e6:.4f} MHz FM, simplex")
+    if kiss:
+        do_kiss(link, quiet=False)
+
+
+def do_kiss(link, quiet=True):
+    link.cmd("TN 2,0")       # TNC: KISS, data on band A — the radio stops answering commands now
+    if not quiet:
+        print("TH-D75 TNC: KISS on band A")
+
+
+def do_restore(link):
+    link.leave_kiss()
+    if not STATE.exists():
+        return
+    saved = json.loads(STATE.read_text())
+    link.cmd("TN 0,0")
+    link.cmd("BC 0")
+    link.cmd("VM 0,0")
+    link.cmd(f"MD 0,{saved['vfo_md']}")
+    link.cmd(f"FQ 0,{saved['vfo_fq']}")
+    link.cmd(f"VM 0,{saved['vm']}")
+    link.cmd(f"BC {saved['bc']}")
+    STATE.unlink()
+    print("TH-D75 band A is back the way it was.")
+
+
+def do_bridge(bt, port):
+    """KISS-over-TCP server for one client at a time, relaying to the radio over Bluetooth."""
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", port))
+    srv.listen(1)
+    print(f"KISS bridge: 127.0.0.1:{port} <-> TH-D75 {bt}", flush=True)
+    while True:
+        client, _ = srv.accept()
+        print("client connected", flush=True)
+        try:
+            link = Link(bt=bt)
+        except RadioError as e:
+            print(e, flush=True)
+            client.close()
+            time.sleep(5)
+            continue
+        try:
+            while True:
+                r, _, _ = select.select([client, link.sock], [], [])
+                if client in r:
+                    data = client.recv(4096)
+                    if not data:
+                        break
+                    link.sock.sendall(data)
+                if link.sock in r:
+                    data = link.sock.recv(4096)
+                    if not data:
+                        break
+                    client.sendall(data)
+        except OSError as e:
+            print(f"connection ended: {e}", flush=True)
+        finally:
+            client.close()
+            link.close()
+            print("client disconnected", flush=True)
+
+
+def main():
+    p = argparse.ArgumentParser(description="Control a Kenwood TH-D75.")
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--bt", metavar="ADDR", help="Bluetooth address")
+    g.add_argument("--serial", metavar="DEV", help="USB serial device")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("status")
+    t = sub.add_parser("tune")
+    t.add_argument("mhz")
+    t.add_argument("--kiss", action="store_true")
+    sub.add_parser("kiss")
+    sub.add_parser("restore")
+    b = sub.add_parser("bridge")
+    b.add_argument("port", type=int)
+    a = p.parse_args()
+
+    try:
+        if a.cmd == "bridge":
+            if not a.bt:
+                raise RadioError("bridge is for Bluetooth only (--bt).")
+            do_bridge(a.bt, a.port)
+            return
+        link = Link(bt=a.bt, serial=a.serial)
+        try:
+            if a.cmd == "status":
+                do_status(link)
+            elif a.cmd == "tune":
+                do_tune(link, a.mhz, a.kiss)
+            elif a.cmd == "kiss":
+                link.leave_kiss()
+                if link.cmd("TN").split(" ", 1)[1].split(",")[0] != "2":
+                    do_kiss(link, quiet=False)
+            elif a.cmd == "restore":
+                do_restore(link)
+        finally:
+            link.close()
+    except RadioError as e:
+        print(e, file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)
+
+
+if __name__ == "__main__":
+    main()

@@ -243,10 +243,11 @@ if has d75; then cat <<'EOF'
 
   Kenwood TH-D75
     • On the radio, Menu 983 sets the KISS interface: USB or Bluetooth.
-    • Press TNC until KISS shows on the display.
     • USB: use a data-capable USB-C cable.
       Bluetooth: pair it in GNOME Settings → Bluetooth first; the menu asks
       which paired device is the radio the first time.
+    • The menu tunes band A to the gateway you pick and switches the TNC to
+      KISS for you; "radio stop" puts the radio back the way it was.
 EOF
 fi
 if has rfoundry; then cat <<'EOF'

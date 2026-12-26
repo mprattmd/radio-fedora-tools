@@ -1,0 +1,9 @@
+[Unit]
+Description=Radio Station: TH-D75 Bluetooth KISS bridge for Graywolf
+# Started and stopped by the radio menu; settings written by it on each start.
+
+[Service]
+EnvironmentFile=%h/.local/state/radio/d75-bridge.env
+ExecStart=%h/.local/bin/d75 --bt ${D75_BT_ADDR} bridge ${D75_KISS_PORT}
+Restart=always
+RestartSec=5

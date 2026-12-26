@@ -6,8 +6,7 @@ One menu for VHF/UHF Winlink email, APRS and packet on Fedora, for:
 |---|---|---|
 | Digirig Mobile + any FM radio | Dire Wolf, or Graywolf | Winlink 1200/9600, APRS + packet terminal, Winlink via Graywolf (experimental) |
 | BTECH UV-Pro | HTCommander | HTCommander with its own Winlink, or Winlink in Pat through HTCommander |
-| Kenwood TH-D75 (USB) | tncd, or Graywolf | Winlink, APRS + packet terminal, Winlink via Graywolf (experimental) |
-| Kenwood TH-D75 (Bluetooth) | tncd | Winlink |
+| Kenwood TH-D75 (USB or Bluetooth) | tncd, or Graywolf | Winlink 1200/9600, APRS + packet terminal, Winlink via Graywolf (experimental); the menu tunes the radio for you |
 | RadioFoundry radio (USB, KISS packet mode) | tncd | Winlink |
 | No radio | — | Winlink over the internet (Telnet) |
 
@@ -103,9 +102,10 @@ window; the page opens one for you.
   (your callsign and radio settings, not tracked by git)
 - `bin/radio` — the menu (terminal)
 - `bin/radio-touch`, `touch/index.html` — the touchscreen page (service: `radio-touch`)
+- `bin/d75` — TH-D75 control: tune, KISS on/off, restore, status, Bluetooth KISS relay
 - `templates/` — Dire Wolf and tncd configs (filled in from radio.conf when a mode starts;
   the generated copies go in `~/.local/state/radio/`)
-- `systemd/` — user services: `radio-direwolf@`, `radio-tncd@`, `radio-graywolf@`, `pat`
+- `systemd/` — user services: `radio-direwolf@`, `radio-tncd@`, `radio-graywolf@`, `radio-d75bridge`, `pat`
 - `udev/` — gives the Digirig stable names: `/dev/digirig-ptt` and sound card `DIGIRIG`
 - Graywolf keeps one saved setup per radio in `~/.local/share/radio/graywolf-<radio>/`
 
@@ -115,9 +115,31 @@ window; the page opens one for you.
 - **HTCommander:** File → Settings → Services → enable **AGWPE Server**, port 8000.
 - **Graywolf:** the first time you pick a Graywolf mode for a radio, the menu asks for an
   admin password and then shows a short checklist for its web page.
-- **TH-D75:** Menu 983 sets the KISS interface (USB or Bluetooth); press TNC until KISS shows.
+- **TH-D75:** Menu 983 sets the KISS interface (USB or Bluetooth). For Bluetooth, pair it in
+  GNOME Settings first. The menu switches the TNC to KISS itself (see below).
 - **RadioFoundry radio:** Tools > APRS: KISS on USB **On**, KISS mode **Packet**; tune the gateway's FM channel.
 - **UV-Pro:** HTCommander connects to it over Bluetooth directly.
+
+## TH-D75: automatic tuning
+
+The menu controls the TH-D75 over the same USB or Bluetooth link (`bin/d75`):
+
+- **Winlink modes** list the packet gateways nearest you (from `pat rmslist`, so Pat needs
+  your grid square) at the speed you picked. Choose one and the radio's band A is set to
+  VFO, FM, simplex, no tones, on that frequency, with the TNC in KISS mode. The closing
+  message tells you which callsign to connect to in Pat.
+- **APRS (Graywolf)** tunes band A to `APRS_FREQ` (144.390 by default).
+- **Stopping** (`radio stop`, or switching modes) takes the TNC out of KISS and puts band A
+  back the way it was, including D-STAR/DR mode. Set `D75_RESTORE="no"` to leave it tuned.
+- **Radio status** and **Put the radio back** are in the TH-D75 menu, or:
+  `radio d75bt d75status`, `radio d75bt d75restore` (or `d75usb`).
+- **Graywolf over Bluetooth:** Graywolf can't open Bluetooth on Linux, so the menu runs a
+  small relay (`radio-d75bridge`) on `127.0.0.1:8002`. In Graywolf add a *TCP Client* KISS
+  interface to that address in TNC mode (the menu shows this checklist the first time).
+- **9600 baud:** also set the radio's own KISS data speed to 9600.
+
+`bin/d75` also works on its own, e.g. `d75 --bt AA:BB:CC:DD:EE:FF status` or
+`d75 --serial /dev/ttyACM0 tune 145.050 --kiss`. It was tested on a TH-D75A (firmware 1.03).
 
 ## Ports
 
@@ -125,6 +147,7 @@ window; the page opens one for you.
 |---|---|
 | 8000 | the active bridge (AGWPE) — Pat connects here |
 | 8001 | Dire Wolf KISS (when Dire Wolf is the bridge) |
+| 8002 | TH-D75 Bluetooth KISS relay (Graywolf over Bluetooth) |
 | 8080 | Graywolf web page |
 | 8081 | Pat web page |
 | 8082 | Radio Station touch page |

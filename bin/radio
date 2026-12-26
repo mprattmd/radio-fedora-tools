@@ -31,6 +31,10 @@ PAT_PORT=8081
 GW_PORT=8080
 PAT_BIN="$HOME/.local/bin/pat"
 PAT_CONF="$HOME/.config/pat/config.json"
+D75_BIN="$RADIO_HOME/bin/d75"
+D75_LINK_FILE="$STATE/d75-link"        # how to reach the D75 for "restore" (--bt ADDR / --serial DEV)
+D75_GATEWAY_FILE="$STATE/d75-gateway"  # last gateway picked: CALL FREQ
+D75_KISS_PORT=8002                     # Bluetooth KISS bridge for Graywolf
 
 mkdir -p "$STATE" "$DATA"
 # First run from a fresh copy: start from the example settings.
@@ -69,14 +73,13 @@ htc|HTCommander (control, APRS, map, terminal, its own Winlink)
 winlink|Winlink email in Pat (through HTCommander)
 EOF
     ;;
-    d75usb) cat <<'EOF'
-winlink|Winlink email (Pat + tncd)
-graywolf|APRS station + packet terminal (Graywolf)
+    d75usb|d75bt) cat <<'EOF'
+winlink|Winlink email, 1200 baud (Pat + tncd, picks and tunes a gateway)
+winlink9600|Winlink email, 9600 baud (Pat + tncd, picks and tunes a gateway)
+graywolf|APRS station + packet terminal (Graywolf, tunes APRS)
 winlink-gw|Winlink via Graywolf (experimental)
-EOF
-    ;;
-    d75bt) cat <<'EOF'
-winlink|Winlink email (Pat + tncd)
+d75status|Radio status (frequency, mode, battery)
+d75restore|Put the radio back the way it was (leave KISS)
 EOF
     ;;
     rfoundry) cat <<'EOF'
@@ -142,16 +145,23 @@ port_owner() { ss -Hltnp "sport = :$1" 2>/dev/null | grep -oE 'users:\(\("[^"]+"
 
 bridge_units() {
   systemctl --user list-units --plain --no-legend --state=active \
-    'radio-direwolf@*' 'radio-tncd@*' 'radio-graywolf@*' 2>/dev/null | awk '{print $1}'
+    'radio-direwolf@*' 'radio-tncd@*' 'radio-graywolf@*' 'radio-d75bridge.service' 2>/dev/null | awk '{print $1}'
 }
 
 htc_running() { pgrep -x htcommander >/dev/null 2>&1; }
 
 stop_all() {   # stop_all [keep-htc]
-  local u
+  local u d75_was_on=0
   for u in $(bridge_units); do
+    [[ "$u" == *d75* ]] && d75_was_on=1
     systemctl --user stop "$u"
   done
+  # Leave the D75 the way we found it (out of KISS, band A back to its old setup).
+  if (( d75_was_on )) && [[ "${D75_RESTORE:-yes}" == yes && -f "$D75_LINK_FILE" ]]; then
+    say "Putting the TH-D75 back the way it was..."
+    # shellcheck disable=SC2046
+    "$D75_BIN" $(cat "$D75_LINK_FILE") restore || say "(Couldn't reach the radio to restore it; that's OK.)"
+  fi
   if [[ "${1:-}" != "keep-htc" ]] && htc_running; then
     say "Closing HTCommander (it holds port $AGW_PORT)..."
     pkill -x htcommander
@@ -342,6 +352,82 @@ Then pick this mode again."
 }
 
 # ---------------------------------------------------------------------------
+# TH-D75 control (bin/d75): tuning, KISS on/off, status
+# ---------------------------------------------------------------------------
+d75_link() {   # d75_link <usb|bt> — find the radio and remember how to reach it
+  if [[ "$1" == usb ]]; then
+    check_dialout; find_d75_serial
+    D75_LINK="--serial $D75_DEV"
+  else
+    pick_d75_bt
+    D75_LINK="--bt $D75_BT_ADDR"
+  fi
+  printf '%s\n' "$D75_LINK" > "$D75_LINK_FILE"
+}
+
+d75() {   # d75 <args> — run bin/d75 on the radio found by d75_link
+  # shellcheck disable=SC2086
+  "$D75_BIN" $D75_LINK "$@"
+}
+
+pick_gateway() {   # pick_gateway <baud> — sets GW_CALL and GW_FREQ (empty = leave the radio alone)
+  local baud="$1" last_call="" last_freq="" list choice
+  GW_CALL=""; GW_FREQ=""
+  [[ -f "$D75_GATEWAY_FILE" ]] && read -r last_call last_freq < "$D75_GATEWAY_FILE"
+  if ! (( INTERACTIVE )) && [[ -n "$last_freq" ]]; then   # command line / touch menu: reuse the last gateway
+    GW_CALL="$last_call"; GW_FREQ="$last_freq"; return 0
+  fi
+  say "Looking up packet gateways near you..."
+  # callsign [grid] dist az Packet BAUD freq MHz ...  ->  CALL|FREQ|DIST
+  list=$(timeout 30 "$PAT_BIN" rmslist -m packet -s 2>/dev/null | awk -v b="$baud" '
+    $5 == "Packet" && $6 == b { f = $7; sub(/\.[0-9]+$/, "", f); print $1 "|" f "|" $3 }' | head -15)
+  if ! (( INTERACTIVE )); then   # no gateway picked before: take the nearest
+    IFS='|' read -r GW_CALL GW_FREQ _ <<< "$(head -1 <<< "$list")"
+    [[ -z "$GW_FREQ" ]] || printf '%s %s\n' "$GW_CALL" "$GW_FREQ" > "$D75_GATEWAY_FILE"
+    return 0
+  fi
+  local -a items=()
+  local call freq dist def="none"
+  while IFS='|' read -r call freq dist; do
+    [[ -n "$call" ]] || continue
+    items+=("$call" "$freq MHz   $dist km")
+    [[ "$call" == "$last_call" ]] && def="$call"
+  done <<< "$list"
+  items+=("manual" "Type a frequency" "none" "Leave the radio as it is")
+  [[ -n "$list" ]] || say "(Couldn't get the gateway list — is Pat set up with your grid square, and online?)"
+  choice=$(dialog --stdout --title "Which gateway? ($baud baud, nearest first)" --default-item "$def" \
+             --menu "The radio will be tuned to it (band A, FM, simplex):" 0 0 0 "${items[@]}") || exit 0
+  case "$choice" in
+    none) return 0 ;;
+    manual)
+      GW_FREQ=$(dialog --stdout --inputbox "Frequency in MHz (e.g. 145.050):" 0 0 "$last_freq") || exit 0
+      GW_CALL=$(dialog --stdout --inputbox "Gateway callsign (optional):" 0 0 "") || GW_CALL=""
+      ;;
+    *)
+      GW_CALL="$choice"
+      GW_FREQ=$(awk -F'|' -v c="$choice" '$1 == c { print $2 }' <<< "$list")
+      ;;
+  esac
+  [[ -z "$GW_FREQ" ]] || printf '%s %s\n' "${GW_CALL:--}" "$GW_FREQ" > "$D75_GATEWAY_FILE"
+}
+
+d75_prepare() {   # d75_prepare [MHZ] — tune band A (if MHZ given) and turn on KISS
+  local out
+  if [[ -n "${1:-}" ]]; then
+    out=$(d75 tune "$1" --kiss 2>&1) || die "Couldn't tune the TH-D75:
+
+$out"
+  else
+    out=$(d75 kiss 2>&1) || die "Couldn't switch the TH-D75's TNC to KISS:
+
+$out
+
+Check that band A is in FM (packet doesn't work in D-STAR/DR mode)."
+  fi
+  say "$out"
+}
+
+# ---------------------------------------------------------------------------
 # Graywolf: one saved setup (database) per radio
 # ---------------------------------------------------------------------------
 graywolf_checklist() {   # graywolf_checklist <profile> <winlink?>
@@ -352,6 +438,12 @@ graywolf_checklist() {   # graywolf_checklist <profile> <winlink?>
   • Audio device: DIGIRIG (the Digirig's USB sound card)
   • Channel 0: Modem mode, 1200 baud
   • Push-to-talk: serial RTS on $DIGIRIG_PTT"
+  elif [[ "$p" == "d75bt" ]]; then
+    text="In Graywolf ($GRAYWOLF_URL), one time:
+  • Station callsign: $CALLSIGN
+  • KISS interfaces → add a TCP Client interface
+      host 127.0.0.1, port $D75_KISS_PORT, Mode: TNC (not Modem)
+    (the menu relays that port to the TH-D75 over Bluetooth)"
   else
     text="In Graywolf ($GRAYWOLF_URL), one time:
   • Station callsign: $CALLSIGN
@@ -424,15 +516,15 @@ Connect → AX.25 → gateway callsign (find one: pat rmslist -m packet -s)
 Watch the modem:  journalctl --user -u radio-direwolf@digirig-$baud -f"
       ;;
 
-    d75usb:winlink|d75bt:winlink)
+    d75usb:winlink|d75bt:winlink|d75usb:winlink9600|d75bt:winlink9600)
       need tncd "tncd"; check_pat
-      local prof
-      if [[ "$radio" == d75usb ]]; then
-        check_dialout; find_d75_serial; prof=d75-usb
-      else
-        pick_d75_bt; prof=d75-bt
-      fi
-      stop_all
+      local prof=d75-bt link=bt
+      [[ "$radio" == d75usb ]] && { prof=d75-usb; link=usb; }
+      D75_BAUD=1200; [[ "$mode" == winlink9600 ]] && D75_BAUD=9600
+      d75_link "$link"
+      stop_all                       # frees the radio's port (tncd holds it)
+      pick_gateway "$D75_BAUD"
+      d75_prepare "$GW_FREQ"
       render "tncd-$prof.ini" "tncd-$prof.ini"
       start_unit "radio-tncd@$prof.service" "tncd"
       wait_port "$AGW_PORT" 20 || die "tncd is running but port $AGW_PORT never opened.
@@ -440,13 +532,36 @@ Watch the modem:  journalctl --user -u radio-direwolf@digirig-$baud -f"
 journalctl --user -u radio-tncd@$prof -n 30"
       restart_pat
       open_url "$PAT_URL"
+      local tuned="The radio's TNC is in KISS mode; band A is where you left it."
+      [[ -n "$GW_FREQ" ]] && tuned="The radio is tuned to $GW_FREQ MHz (band A, FM) with its TNC in KISS mode."
+      local connect="gateway callsign (find one: pat rmslist -m packet -s)"
+      [[ -n "$GW_CALL" && "$GW_CALL" != - ]] && connect="$GW_CALL"
       msg="tncd is connected to the TH-D75 (${D75_DEV:-$D75_BT_ADDR}, $D75_BAUD baud).
+$tuned
 Pat is ready: $PAT_URL
 
-On the radio: TNC in KISS mode, tuned to your gateway's frequency.
-In Pat: Connect → AX.25 → gateway callsign.
+In Pat: Connect → AX.25 → $connect"
+      [[ "$D75_BAUD" == 9600 ]] && msg+="
+(9600 baud: the radio's own KISS data speed must also be set to 9600.)"
+      msg+="
 
+\"radio stop\" puts the radio back the way it was.
 Watch the bridge:  journalctl --user -u radio-tncd@$prof -f"
+      ;;
+
+    d75usb:d75status|d75bt:d75status)
+      local link=bt; [[ "$radio" == d75usb ]] && link=usb
+      d75_link "$link"
+      stop_all
+      msg=$(d75 status 2>&1) || die "$msg"
+      ;;
+
+    d75usb:d75restore|d75bt:d75restore)
+      local link=bt; [[ "$radio" == d75usb ]] && link=usb
+      d75_link "$link"
+      stop_all
+      msg=$(d75 restore 2>&1) || die "$msg"
+      [[ -n "$msg" ]] || msg="The radio is out of KISS mode (nothing else to put back)."
       ;;
 
     rfoundry:winlink)
@@ -472,16 +587,29 @@ using rfoundry_debug.py or the web installer.
 Watch the bridge:  journalctl --user -u radio-tncd@rfoundry-usb -f"
       ;;
 
-    digirig:graywolf|digirig:winlink-gw|d75usb:graywolf|d75usb:winlink-gw)
+    digirig:graywolf|digirig:winlink-gw|d75usb:graywolf|d75usb:winlink-gw|d75bt:graywolf|d75bt:winlink-gw)
       need graywolf "Graywolf"
       local prof=digirig
-      if [[ "$radio" == d75usb ]]; then
-        check_dialout; find_d75_serial; prof=d75
-      else
-        check_digirig
-      fi
       [[ "$mode" == winlink-gw ]] && check_pat
+      case "$radio" in
+        d75usb) prof=d75;   d75_link usb ;;
+        d75bt)  prof=d75bt; d75_link bt ;;
+        *)      check_digirig ;;
+      esac
       stop_all
+      if [[ "$radio" == d75* ]]; then
+        if [[ "$mode" == graywolf ]]; then
+          d75_prepare "${APRS_FREQ:-144.390}"
+        else
+          pick_gateway 1200
+          d75_prepare "$GW_FREQ"
+        fi
+      fi
+      if [[ "$radio" == d75bt ]]; then
+        # Graywolf can't open Bluetooth itself on Linux; bin/d75 relays KISS over TCP for it.
+        printf 'D75_BT_ADDR=%s\nD75_KISS_PORT=%s\n' "$D75_BT_ADDR" "$D75_KISS_PORT" > "$STATE/d75-bridge.env"
+        start_unit radio-d75bridge.service "The Bluetooth KISS bridge"
+      fi
       graywolf_prepare "$prof"
       start_unit "radio-graywolf@$prof.service" "Graywolf"
       wait_port "$GW_PORT" 20 || die "Graywolf is running but its web page never came up.
@@ -490,8 +618,15 @@ journalctl --user -u radio-graywolf@$prof -n 30"
       open_url "$GRAYWOLF_URL"
       if [[ "$mode" == graywolf ]]; then
         msg="Graywolf is running: $GRAYWOLF_URL
-APRS map, messages, beacons and the AX.25 terminal are all there.
-For APRS, tune the radio to 144.390 MHz."
+APRS map, messages, beacons and the AX.25 terminal are all there."
+        if [[ "$radio" == d75* ]]; then
+          msg+="
+The TH-D75 is tuned to ${APRS_FREQ:-144.390} MHz with its TNC in KISS mode.
+\"radio stop\" puts the radio back the way it was."
+        else
+          msg+="
+For APRS, tune the radio to ${APRS_FREQ:-144.390} MHz."
+        fi
         (( GW_FIRST )) && msg+="
 
 $(graywolf_checklist "$prof")"
@@ -502,8 +637,14 @@ $(graywolf_checklist "$prof")"
           msg="Graywolf is the modem, and Pat is ready: $PAT_URL
 (Experimental — if connects fail, use the regular Winlink mode.)
 
-Make sure Graywolf's channel 0 mode is APRS + Packet,
-and the radio is tuned to your gateway's frequency."
+Make sure Graywolf's channel 0 mode is APRS + Packet."
+          if [[ -n "${GW_FREQ:-}" ]]; then
+            msg+="
+The TH-D75 is tuned to $GW_FREQ MHz.${GW_CALL:+ In Pat: Connect → AX.25 → $GW_CALL}"
+          else
+            msg+="
+Tune the radio to your gateway's frequency."
+          fi
         else
           msg="Graywolf is running, but its AGW Interface isn't on yet,
 so Pat can't use it.
@@ -564,7 +705,11 @@ No radio in use. In Pat: Connect → Telnet."
     *) die "Unknown radio/mode: $radio $mode" ;;
   esac
 
-  printf '%s %s %s\n' "$radio" "$mode" "$(date '+%Y-%m-%d %H:%M')" > "$LAST"
+  if [[ "$mode" == d75status || "$mode" == d75restore ]]; then
+    rm -f "$LAST"     # these stop everything and don't start a mode
+  else
+    printf '%s %s %s\n' "$radio" "$mode" "$(date '+%Y-%m-%d %H:%M')" > "$LAST"
+  fi
   # The switch is done: release the lock before the message box, so
   # "radio stop" works from another window while the box is still open.
   exec 9>&- 2>/dev/null

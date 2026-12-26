@@ -22,8 +22,9 @@ DIGIRIG_TX_LEVEL="38%"
 # --- Kenwood TH-D75 --------------------------------------------------------
 # USB: "auto" finds the radio under /dev/serial/by-id, else /dev/ttyACM0.
 D75_SERIAL="auto"
-# Over-the-air speed the radio's TNC is set to: 1200 or 9600.
-D75_BAUD="1200"
+# The menu tunes band A to the gateway (or APRS) and turns KISS on for you.
+# When a D75 mode stops, put band A back the way it was (yes/no).
+D75_RESTORE="yes"
 # Bluetooth address (AA:BB:CC:DD:EE:FF). Leave empty and the menu will
 # offer your paired devices the first time you pick "TH-D75 (Bluetooth)".
 D75_BT_ADDR=""
@@ -32,6 +33,10 @@ D75_BT_ADDR=""
 # USB: "auto" finds the radio by its USB ID (1fc9:0094), else set a port
 # such as /dev/ttyACM0. On the radio: Tools > APRS, KISS on USB On, KISS mode Packet.
 RF_SERIAL="auto"
+
+# --- APRS ----------------------------------------------------------------------
+# Frequency the D75 is tuned to for Graywolf's APRS mode (144.390 in North America).
+APRS_FREQ="144.390"
 
 # --- Web pages ---------------------------------------------------------------
 PAT_URL="http://localhost:8081"

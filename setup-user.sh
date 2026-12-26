@@ -9,9 +9,10 @@ UNITS="$HOME/.config/systemd/user"
 mkdir -p "$HOME/.local/bin" "$UNITS" "$HOME/.local/share/applications" \
          "$HOME/.local/state/radio" "$HOME/.local/share/radio"
 
-chmod +x "$HERE/bin/radio" "$HERE/bin/radio-touch" "$HERE/install.sh" "$HERE/setup-user.sh"
+chmod +x "$HERE/bin/radio" "$HERE/bin/radio-touch" "$HERE/bin/d75" "$HERE/install.sh" "$HERE/setup-user.sh"
 ln -sfn "$HERE/bin/radio" "$HOME/.local/bin/radio"
 ln -sfn "$HERE/bin/radio-touch" "$HOME/.local/bin/radio-touch"
+ln -sfn "$HERE/bin/d75" "$HOME/.local/bin/d75"
 
 # Retire the earlier stand-alone Dire Wolf service (replaced by radio-direwolf@).
 if [[ -f "$UNITS/direwolf.service" ]]; then
